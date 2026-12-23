@@ -95,6 +95,20 @@ internal object NeedsYouNotification {
             .build()
         NotificationManagerCompat.from(context).notify(identity.notificationId, notification)
     }
+
+    /**
+     * Drops every posted needs_you alert for a desktop that was just
+     * unpaired. Notification ids are per run, so the group is the only
+     * durable handle; reading active notifications also covers alerts posted
+     * before the process restarted.
+     */
+    fun cancelForDesktop(context: Context, instanceId: String) {
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        val group = GROUP_PREFIX + instanceId
+        nm.activeNotifications
+            .filter { it.notification.group == group }
+            .forEach { nm.cancel(it.id) }
+    }
 }
 
 /**

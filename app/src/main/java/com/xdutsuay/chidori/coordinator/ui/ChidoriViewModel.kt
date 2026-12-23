@@ -374,6 +374,9 @@ class ChidoriViewModel(
         clearNodeOffering(instanceId)
         NeedsYouBadgeStore.remove(id)
         NeedsYouPendingHold.discardFor(id)
+        // Posted alerts for this desktop would otherwise outlive the pairing
+        // (their deep link now leads nowhere).
+        NeedsYouNotification.cancelForDesktop(getApplication(), id)
         probeScheduler.retryNow(id)
         viewModelScope.launch {
             // Transport entries outlive the paired row otherwise: a stale
