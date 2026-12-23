@@ -24,11 +24,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.xdutsuay.chidori.R
@@ -71,6 +73,12 @@ fun ChidoriChatContent(
     onInputChanged: (String) -> Unit,
     onSendClick: () -> Unit,
     onClose: () -> Unit,
+    /** Non-zero while the socket is backing off and reconnecting. */
+    reconnectAttempt: Int = 0,
+    /** 401/403: the token is gone, so the banner offers Re-pair instead of retry. */
+    authLost: Boolean = false,
+    onRetry: () -> Unit = {},
+    onRepair: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.imePadding()) {
@@ -90,7 +98,14 @@ fun ChidoriChatContent(
             }
         }
 
-        ConnectionBanner(displayName = displayName, connectionState = connectionState)
+        ConnectionBanner(
+            displayName = displayName,
+            connectionState = connectionState,
+            reconnectAttempt = reconnectAttempt,
+            authLost = authLost,
+            onRetry = onRetry,
+            onRepair = onRepair,
+        )
 
         val listState = rememberLazyListState()
         val scrollTick = messages.lastOrNull()?.let { it.id to it.text.length } ?: ("" to 0)
@@ -183,14 +198,42 @@ fun ChidoriChatContent(
 private fun ConnectionBanner(
     displayName: String,
     connectionState: CoordinatorConnectionState,
+    reconnectAttempt: Int,
+    authLost: Boolean,
+    onRetry: () -> Unit,
+    onRepair: () -> Unit,
 ) {
-    when (connectionState) {
-        CoordinatorConnectionState.CONNECTED ->
+    when {
+        // Auth loss is terminal for this token: a Retry button would lie.
+        authLost || connectionState == CoordinatorConnectionState.AUTH_LOST ->
+            BannerRow(
+                container = MaterialTheme.colorScheme.errorContainer,
+                text = stringResource(R.string.chidori_chat_auth_lost, displayName),
+                actionLabel = stringResource(R.string.chidori_repair),
+                onAction = onRepair,
+            )
+
+        connectionState == CoordinatorConnectionState.CONNECTED ->
             com.xdutsuay.chidori.conversation.RouteProvenanceBanner(
                 text = stringResource(R.string.provenance_desktop, displayName),
                 leavesDevice = true,
             )
-        CoordinatorConnectionState.CONNECTING ->
+
+        reconnectAttempt > 0 ->
+            BannerRow(
+                container = MaterialTheme.colorScheme.tertiaryContainer,
+                text = stringResource(R.string.chidori_chat_reconnecting, reconnectAttempt),
+                actionLabel = stringResource(R.string.chidori_retry_now),
+                onAction = onRetry,
+            )
+
+        connectionState == CoordinatorConnectionState.UNSUPPORTED_VERSION ->
+            BannerRow(
+                container = MaterialTheme.colorScheme.errorContainer,
+                text = stringResource(R.string.chidori_chat_update_required),
+            )
+
+        connectionState == CoordinatorConnectionState.CONNECTING ->
             Surface(color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
                 Text(
                     text = stringResource(R.string.chidori_chat_connecting),
@@ -198,6 +241,7 @@ private fun ConnectionBanner(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
+
         else ->
             Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
                 Text(
@@ -206,6 +250,33 @@ private fun ConnectionBanner(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
                 )
             }
+    }
+}
+
+/** One-line status strip with an optional inline action (Retry now / Re-pair). */
+@Composable
+private fun BannerRow(
+    container: Color,
+    text: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    Surface(color = container, modifier = Modifier.fillMaxWidth()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 6.dp),
+            )
+            if (actionLabel != null && onAction != null) {
+                TextButton(onClick = onAction) { Text(actionLabel) }
+            }
+        }
     }
 }
 

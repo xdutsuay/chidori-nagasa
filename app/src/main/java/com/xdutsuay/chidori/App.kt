@@ -13,6 +13,7 @@ import com.xdutsuay.chidori.cloud.EncryptedCloudKeyStore
 import com.xdutsuay.chidori.computer.desktop.LocalDesktopBridge
 import com.xdutsuay.chidori.coordinator.CoordinatorRepository
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouBadgePoller
+import com.xdutsuay.chidori.coordinator.ui.CompanionSessions
 import com.xdutsuay.chidori.data.AppDatabase
 import com.xdutsuay.chidori.data.ChatRepository
 import com.xdutsuay.chidori.data.SystemPromptRepository
@@ -50,6 +51,15 @@ class App : Application() {
     // create here like the other repositories; discovery/pairing/transport are unimplemented
     // stubs as of this first draft — see coordinator/README.md.
     lateinit var coordinatorRepository: CoordinatorRepository
+        private set
+
+    /**
+     * Process-wide monitor sessions (M6): a configuration change or a second
+     * Chidori ViewModel (tablet detail pane) reuses the same open sessions
+     * instead of losing their status, runs and needs-you cursor. Surface
+     * leases inside decide what is allowed to poll.
+     */
+    internal lateinit var companionSessions: CompanionSessions
         private set
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -127,6 +137,7 @@ class App : Application() {
         cloudClient = CloudClient()
 
         coordinatorRepository = CoordinatorRepository(this)
+        companionSessions = CompanionSessions()
         needsYouBadgePoller = NeedsYouBadgePoller(
             coordinator = coordinatorRepository,
             scope = appScope,

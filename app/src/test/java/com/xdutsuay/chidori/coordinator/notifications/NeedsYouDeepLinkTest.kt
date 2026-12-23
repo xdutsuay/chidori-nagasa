@@ -1,7 +1,9 @@
 package com.xdutsuay.chidori.coordinator.notifications
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -58,6 +60,9 @@ import org.junit.Test
  *    right monitor, not silently drop.
  */
 class NeedsYouDeepLinkTest {
+
+    @org.junit.After
+    fun clearPendingHold() = NeedsYouPendingHold.clear()
 
     // ---- parseNeedsYouDeepLink -------------------------------------------------
 
@@ -138,5 +143,44 @@ class NeedsYouDeepLinkTest {
         assertNull(resolveNeedsYouDeepLink(pending = NeedsYouDeepLink("", "run-a"), pairedInstanceIds = setOf("")))
         assertNull(resolveNeedsYouDeepLink(pending = NeedsYouDeepLink("inst-1", ""), pairedInstanceIds = setOf("inst-1")))
         assertNull(resolveNeedsYouDeepLink(pending = NeedsYouDeepLink("  ", "run-a"), pairedInstanceIds = setOf("  ")))
+    }
+
+    // ---- NeedsYouPendingHold fallback ------------------------------------------
+
+    @Test
+    fun `held link for an unpaired desktop is discarded instead of waiting forever`() {
+        NeedsYouPendingHold.offer(NeedsYouDeepLink("inst-1", "run-a"))
+
+        // Paired list is loaded and no longer contains inst-1: the link is dead.
+        assertTrue(NeedsYouPendingHold.discardIfUnpaired(setOf("inst-2")))
+        assertNull(NeedsYouPendingHold.peek())
+    }
+
+    @Test
+    fun `held link for a paired desktop is kept`() {
+        NeedsYouPendingHold.offer(NeedsYouDeepLink("inst-1", "run-a"))
+
+        assertFalse(NeedsYouPendingHold.discardIfUnpaired(setOf("inst-1", "inst-2")))
+        assertEquals(NeedsYouDeepLink("inst-1", "run-a"), NeedsYouPendingHold.peek())
+    }
+
+    @Test
+    fun `unpairing a desktop discards only its held link`() {
+        NeedsYouPendingHold.offer(NeedsYouDeepLink("inst-1", "run-a"))
+
+        assertFalse(NeedsYouPendingHold.discardFor("inst-2"))
+        assertEquals(NeedsYouDeepLink("inst-1", "run-a"), NeedsYouPendingHold.peek())
+
+        assertTrue(NeedsYouPendingHold.discardFor("inst-1"))
+        assertNull(NeedsYouPendingHold.peek())
+    }
+
+    @Test
+    fun `clear drops the held link`() {
+        NeedsYouPendingHold.offer(NeedsYouDeepLink("inst-1", "run-a"))
+
+        NeedsYouPendingHold.clear()
+
+        assertNull(NeedsYouPendingHold.peek())
     }
 }

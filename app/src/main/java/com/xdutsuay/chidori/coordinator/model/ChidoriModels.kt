@@ -19,6 +19,41 @@ value class ProtocolVersion(val value: String) {
     }
 }
 
+/** Reply to GET /version (protocol §2.3): what the desktop can speak. */
+data class ProtocolOffer(
+    val recommended: ProtocolVersion,
+    val supported: List<ProtocolVersion> = emptyList(),
+)
+
+/** How this app's protocol version relates to a desktop's [ProtocolOffer] (protocol §2.3). */
+enum class ProtocolCompatibility {
+    /** The desktop lists our version in `supported`. */
+    SUPPORTED,
+
+    /** The desktop answered with versions that exclude ours: show "update required". */
+    UNSUPPORTED,
+
+    /**
+     * An older desktop that only sent `recommended`. Degrade gracefully
+     * (protocol §2.3) and never claim a mismatch we can't prove.
+     */
+    UNKNOWN,
+}
+
+/**
+ * Pure compatibility decision for version negotiation. An empty `supported`
+ * list means the desktop predates the field, so [ProtocolCompatibility.UNKNOWN]
+ * rather than a false "unsupported".
+ */
+fun protocolCompatibility(
+    offer: ProtocolOffer,
+    client: ProtocolVersion = ProtocolVersion.CURRENT,
+): ProtocolCompatibility = when {
+    offer.supported.isEmpty() -> ProtocolCompatibility.UNKNOWN
+    offer.supported.any { it.value == client.value } -> ProtocolCompatibility.SUPPORTED
+    else -> ProtocolCompatibility.UNSUPPORTED
+}
+
 /** Stable identifier for one running `lclreason` desktop instance (protocol §2.2). */
 @JvmInline
 value class InstanceId(val value: String)
@@ -59,7 +94,27 @@ data class PairedInstance(
     val pairingState: PairingState,
     /** Node mode is opt-in and off by default per protocol §2.5. */
     val nodeModeEnabled: Boolean = false,
+    /** When this desktop was first paired; ordering fallback for the active selection. */
+    val pairedAtEpochMillis: Long = 0L,
+    /** Last successful probe/monitor/chat contact (durable, M2). */
+    val lastSeenAtEpochMillis: Long? = null,
+    /** Last successful monitor/chat connection (durable, M2). */
+    val lastConnectedAtEpochMillis: Long? = null,
+    /** Protocol version the desktop last reported (durable, M2). */
+    val lastProtocolVersion: String? = null,
+    /** Last time the user monitored/chatted with this desktop; drives the active selection. */
+    val lastUsedAtEpochMillis: Long? = null,
 )
+
+/**
+ * The desktop new chat, node offering and the hub's "Ask desktop" action
+ * default to (MULTI-DESKTOP-COMPANION-PLAN §2.4): the last used desktop wins,
+ * and a row that has never been used falls back to most-recently paired. Null
+ * when nothing is paired. Derived rather than stored, so unpairing the active
+ * desktop moves the selection automatically and no second source can drift.
+ */
+fun resolveActiveDesktop(paired: List<PairedInstance>): PairedInstance? =
+    paired.maxByOrNull { it.lastUsedAtEpochMillis ?: it.pairedAtEpochMillis }
 
 enum class CoordinatorConnectionState {
     DISCONNECTED,
@@ -67,6 +122,11 @@ enum class CoordinatorConnectionState {
     CONNECTED,
     /** protocol_version mismatch the client can't speak — protocol §2.3. */
     UNSUPPORTED_VERSION,
+    /**
+     * The desktop answered 401/403: the stored pairing token expired or was
+     * revoked. Retrying cannot help; the user must re-pair (protocol §2.2).
+     */
+    AUTH_LOST,
 }
 
 enum class CoordinatorStatus {

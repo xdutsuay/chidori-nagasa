@@ -1,0 +1,237 @@
+package com.xdutsuay.chidori.screenshots
+
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.OnBackPressedDispatcherOwner
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.lifecycle.LifecycleRegistry
+import app.cash.paparazzi.DeviceConfig
+import app.cash.paparazzi.Paparazzi
+import com.android.ide.common.rendering.api.SessionParams
+import com.xdutsuay.chidori.coordinator.discovery.DiscoveryState
+import com.xdutsuay.chidori.coordinator.model.AgentMode
+import com.xdutsuay.chidori.coordinator.model.AgentRunState
+import com.xdutsuay.chidori.coordinator.model.AgentRunSummary
+import com.xdutsuay.chidori.coordinator.model.CoordinatorStatus
+import com.xdutsuay.chidori.coordinator.model.DiscoveredInstance
+import com.xdutsuay.chidori.coordinator.model.InstanceId
+import com.xdutsuay.chidori.coordinator.model.PairedInstance
+import com.xdutsuay.chidori.coordinator.model.PairingState
+import com.xdutsuay.chidori.coordinator.model.ProtocolVersion
+import com.xdutsuay.chidori.coordinator.ui.ChidoriScreen
+import com.xdutsuay.chidori.coordinator.ui.CompanionLinkInfo
+import com.xdutsuay.chidori.coordinator.ui.CompanionLinkState
+import com.xdutsuay.chidori.coordinator.ui.MonitorSessionTab
+import com.xdutsuay.chidori.theme.PlaygroundTheme
+import java.util.concurrent.TimeUnit
+import org.junit.Rule
+import org.junit.Test
+
+/**
+ * Layout evidence for the CIDE (Chidori Desktop) companion hub and desktop
+ * detail: per-desktop chips, active radio, durable metadata, empty state and
+ * the auth-lost detail. Excluded from `-PskipScreenshots` runs; record with
+ * `recordPaparazziDebug --tests '*ChidoriScreenSnapshots*'`.
+ */
+class ChidoriScreenSnapshots {
+
+    @get:Rule
+    val paparazzi = Paparazzi(
+        deviceConfig = DeviceConfig.PIXEL_5,
+        renderingMode = SessionParams.RenderingMode.NORMAL,
+        showSystemUi = false,
+    )
+
+    /** BackHandler needs an OnBackPressedDispatcherOwner; Paparazzi has none. */
+    private class FakeBackPressOwner : OnBackPressedDispatcherOwner {
+        override val lifecycle: LifecycleRegistry = LifecycleRegistry(this)
+        override val onBackPressedDispatcher: OnBackPressedDispatcher = OnBackPressedDispatcher()
+    }
+
+    private val justNow = System.currentTimeMillis()
+
+    private val studio = PairedInstance(
+        instanceId = InstanceId("desktop-a"),
+        displayName = "Studio PC",
+        lastKnownHost = "192.168.1.20",
+        lastKnownPort = 8027,
+        pairingState = PairingState.PAIRED,
+        pairedAtEpochMillis = justNow - TimeUnit.DAYS.toMillis(6),
+        lastSeenAtEpochMillis = justNow - TimeUnit.MINUTES.toMillis(4),
+        lastConnectedAtEpochMillis = justNow - TimeUnit.MINUTES.toMillis(4),
+        lastProtocolVersion = "1.2.0",
+        lastUsedAtEpochMillis = justNow - TimeUnit.DAYS.toMillis(2),
+    )
+
+    private val workshop = PairedInstance(
+        instanceId = InstanceId("desktop-b"),
+        displayName = "Workshop mini",
+        lastKnownHost = "192.168.1.31",
+        lastKnownPort = 8027,
+        pairingState = PairingState.PAIRED,
+        pairedAtEpochMillis = justNow - TimeUnit.DAYS.toMillis(3),
+        lastSeenAtEpochMillis = justNow - TimeUnit.HOURS.toMillis(2),
+        lastProtocolVersion = "1.1.0",
+    )
+
+    /** Never probed this session, so its chip must stay "not checked yet". */
+    private val attic = PairedInstance(
+        instanceId = InstanceId("desktop-c"),
+        displayName = "Attic spare",
+        lastKnownHost = "10.0.0.4",
+        lastKnownPort = 8027,
+        pairingState = PairingState.PAIRED,
+        pairedAtEpochMillis = justNow - TimeUnit.DAYS.toMillis(20),
+        lastSeenAtEpochMillis = justNow - TimeUnit.DAYS.toMillis(2),
+    )
+
+    private val nearby = DiscoveredInstance(
+        instanceId = InstanceId("desktop-d"),
+        displayName = "Kitchen tablet",
+        host = "192.168.1.44",
+        port = 8027,
+        protocolVersion = ProtocolVersion("1.2.0"),
+        pairingRequired = true,
+    )
+
+    private fun screen(
+        paired: List<PairedInstance>,
+        links: Map<String, CompanionLinkInfo>,
+        activeId: String? = null,
+        detail: PairedInstance? = null,
+        discoveryState: DiscoveryState = DiscoveryState.ACTIVE,
+        discovered: List<DiscoveredInstance> = listOf(nearby),
+        monitored: PairedInstance? = null,
+        monitorTabs: List<MonitorSessionTab> = emptyList(),
+        monitorRuns: List<AgentRunSummary> = emptyList(),
+    ) {
+        paparazzi.snapshot {
+            PlaygroundTheme(isDarkTheme = true, isDynamicColor = false) {
+                CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides FakeBackPressOwner()) {
+                    ChidoriScreen(
+                        discoveredInstances = discovered,
+                        pairedInstances = paired,
+                        pairingInProgressFor = null,
+                        pairingCodeEntryFor = null,
+                        lastPairingError = null,
+                        linkStates = links,
+                        activeDesktopId = activeId,
+                        desktopDetail = detail,
+                        discoveryState = discoveryState,
+                        manualHost = "192.168.1.20",
+                        manualPort = "8027",
+                        monitoredInstance = monitored,
+                        monitorStatus = if (monitored != null) CoordinatorStatus.RUNNING else null,
+                        monitorRuns = monitorRuns,
+                        monitorRunDetail = null,
+                        monitorSessionTabs = monitorTabs,
+                        nodeOfferingForId = null,
+                        nodeOfferSupported = detail != null,
+                        onManualHostChanged = {},
+                        onManualPortChanged = {},
+                        onBeginPairing = {},
+                        onBeginManualPairing = {},
+                        onConfirmPairingCode = { _, _ -> },
+                        onDismissPairingCodeEntry = {},
+                        onUnpair = {},
+                        onPairedInstanceClick = {},
+                        onCloseMonitor = {},
+                        onRunClick = {},
+                        onDismissRunDetail = {},
+                        onOpenChat = {},
+                        onCloseChat = {},
+                        onChatInputChanged = {},
+                        onSendChat = {},
+                        onDismissError = {},
+                        onBackClick = {},
+                    )
+                }
+            }
+        }
+    }
+
+    /** Mixed chips, durable metadata and an explicit active selection. */
+    @Test
+    fun companionHub_mixedLinks() {
+        screen(
+            paired = listOf(studio, workshop, attic),
+            links = mapOf(
+                studio.instanceId.value to CompanionLinkInfo(
+                    state = CompanionLinkState.CONNECTED,
+                    lastCheckedAtEpochMillis = justNow,
+                ),
+                workshop.instanceId.value to CompanionLinkInfo(
+                    state = CompanionLinkState.AUTH_LOST,
+                    detail = "Pairing expired or revoked (HTTP 401)",
+                    consecutiveFailures = 1,
+                    lastCheckedAtEpochMillis = justNow,
+                ),
+                attic.instanceId.value to CompanionLinkInfo(
+                    state = CompanionLinkState.RECONNECTING,
+                    consecutiveFailures = 2,
+                    lastCheckedAtEpochMillis = justNow,
+                ),
+            ),
+            activeId = workshop.instanceId.value,
+        )
+    }
+
+    /** Nothing paired and discovery failed: both empty-state hints at once. */
+    @Test
+    fun companionHub_emptyDiscoveryFailed() {
+        screen(
+            paired = emptyList(),
+            links = emptyMap(),
+            discoveryState = DiscoveryState.FAILED,
+            discovered = emptyList(),
+        )
+    }
+
+    /** Desktop detail for a revoked token: chip, metadata and every action. */
+    @Test
+    fun desktopDetail_authLost() {
+        screen(
+            paired = listOf(studio, workshop),
+            links = mapOf(
+                studio.instanceId.value to CompanionLinkInfo(
+                    state = CompanionLinkState.CONNECTED,
+                    lastCheckedAtEpochMillis = justNow,
+                ),
+                workshop.instanceId.value to CompanionLinkInfo(
+                    state = CompanionLinkState.AUTH_LOST,
+                    detail = "Pairing expired or revoked (HTTP 401)",
+                    consecutiveFailures = 1,
+                    lastCheckedAtEpochMillis = justNow,
+                ),
+            ),
+            activeId = studio.instanceId.value,
+            detail = workshop,
+        )
+    }
+
+    /** Three open monitor sessions: chips switch desktops without leaving the monitor. */
+    @Test
+    fun monitor_multiSession() {
+        screen(
+            paired = listOf(studio, workshop, attic),
+            links = emptyMap(),
+            monitored = studio,
+            monitorTabs = listOf(
+                MonitorSessionTab(studio.instanceId.value, studio.displayName, isVisible = true),
+                MonitorSessionTab(workshop.instanceId.value, workshop.displayName, isVisible = false),
+                MonitorSessionTab(attic.instanceId.value, attic.displayName, isVisible = false),
+            ),
+            monitorRuns = listOf(
+                AgentRunSummary(
+                    runId = "run-1",
+                    mode = AgentMode.AGENT,
+                    // 0 keeps the row to its state label; an absolute start time
+                    // would make the golden depend on when it was recorded.
+                    startedAtEpochMillis = 0L,
+                    state = AgentRunState.RUNNING,
+                    currentStep = "Editing ChidoriViewModel.kt",
+                ),
+            ),
+        )
+    }
+}

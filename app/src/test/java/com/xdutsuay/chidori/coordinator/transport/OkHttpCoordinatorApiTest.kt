@@ -2,20 +2,28 @@ package com.xdutsuay.chidori.coordinator.transport
 
 import com.xdutsuay.chidori.coordinator.model.AgentMode
 import com.xdutsuay.chidori.coordinator.model.AgentRunState
+import com.xdutsuay.chidori.coordinator.model.CoordinatorConnectionState
 import com.xdutsuay.chidori.coordinator.model.CoordinatorStatus
 import com.xdutsuay.chidori.coordinator.model.InstanceId
+import com.xdutsuay.chidori.coordinator.model.ProtocolVersion
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -158,6 +166,166 @@ class OkHttpCoordinatorApiTest {
 
         val recorded = server.takeRequest()
         assertNull(recorded.getHeader("Authorization"))
+    }
+
+    // ---- probeVersion (Companion link state) ----------------------------
+
+    @Test
+    fun `probeVersion parses recommended and supported versions`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"supported":["1.0.0","1.1.0","1.2.0"],"recommended":"1.2.0"}""",
+            ),
+        )
+
+        val offer = api.probeVersion(instanceId)
+
+        assertEquals("1.2.0", offer.recommended.value)
+        assertEquals(listOf("1.0.0", "1.1.0", "1.2.0"), offer.supported.map { it.value })
+        val recorded = server.takeRequest()
+        assertEquals("GET", recorded.method)
+        assertEquals("/version", recorded.path)
+        assertEquals("1.2.0", recorded.getHeader("X-Chidori-Protocol-Version"))
+    }
+
+    @Test
+    fun `probeVersion tolerates a desktop that only sends recommended`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"recommended":"1.2.0"}"""))
+
+        val offer = api.probeVersion(instanceId)
+
+        assertEquals("1.2.0", offer.recommended.value)
+        assertTrue(offer.supported.isEmpty())
+    }
+
+    @Test(expected = IOException::class)
+    fun `probeVersion throws on HTTP error so the link can show offline`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(503))
+
+        api.probeVersion(instanceId)
+    }
+
+    @Test(expected = IOException::class)
+    fun `probeVersion throws when no endpoint is known`() = runTest {
+        api = OkHttpCoordinatorApi(
+            client = OkHttpClient(),
+            authTokenProvider = { currentToken },
+            endpointProvider = { null },
+        )
+
+        api.probeVersion(instanceId)
+    }
+
+    // ---- auth-lost classification ---------------------------------------
+
+    @Test
+    fun `probeVersion surfaces 401 as an auth-lost http exception`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(401))
+
+        val failure = runCatching { api.probeVersion(instanceId) }.exceptionOrNull()
+
+        assertTrue(failure is CoordinatorHttpException)
+        failure as CoordinatorHttpException
+        assertEquals(401, failure.code)
+        assertTrue(failure.isAuthLost)
+    }
+
+    @Test
+    fun `listRuns surfaces 403 as auth lost instead of a plain IO error`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(403))
+
+        val failure = runCatching { api.listRuns(instanceId) }.exceptionOrNull()
+
+        assertTrue(failure is CoordinatorHttpException)
+        assertTrue(failure!!.isAuthLost())
+    }
+
+    @Test
+    fun `a 500 is an http exception that is not auth lost`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(500))
+
+        val failure = runCatching { api.listRuns(instanceId) }.exceptionOrNull()
+
+        assertTrue(failure is CoordinatorHttpException)
+        assertFalse((failure as CoordinatorHttpException).isAuthLost)
+    }
+
+    // ---- negotiateProtocolVersion (S4) ----------------------------------
+
+    @Test
+    fun `negotiate sends the client version header and reports connected when supported`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .setBody("""{"supported":["1.0.0","1.2.0"],"recommended":"1.2.0"}"""),
+        )
+
+        val negotiated = api.negotiateProtocolVersion(instanceId, ProtocolVersion.CURRENT)
+
+        assertEquals("1.2.0", negotiated.value)
+        val recorded = server.takeRequest()
+        assertEquals("GET", recorded.method)
+        assertEquals("/version", recorded.path)
+        assertEquals("1.2.0", recorded.getHeader("X-Chidori-Protocol-Version"))
+        assertEquals(
+            CoordinatorConnectionState.CONNECTED,
+            api.observeConnectionState(instanceId).first(),
+        )
+    }
+
+    @Test
+    fun `negotiate reports unsupported version and keeps the desktop version`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .setBody("""{"supported":["2.0.0"],"recommended":"2.0.0"}"""),
+        )
+
+        val negotiated = api.negotiateProtocolVersion(instanceId, ProtocolVersion.CURRENT)
+
+        assertEquals("2.0.0", negotiated.value)
+        assertEquals(
+            CoordinatorConnectionState.UNSUPPORTED_VERSION,
+            api.observeConnectionState(instanceId).first(),
+        )
+    }
+
+    @Test
+    fun `negotiate maps 401 to auth lost`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(401))
+
+        api.negotiateProtocolVersion(instanceId, ProtocolVersion.CURRENT)
+
+        assertEquals(
+            CoordinatorConnectionState.AUTH_LOST,
+            api.observeConnectionState(instanceId).first(),
+        )
+    }
+
+    @Test
+    fun `negotiate degrades to disconnected on a server error`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(503))
+
+        api.negotiateProtocolVersion(instanceId, ProtocolVersion.CURRENT)
+
+        assertEquals(
+            CoordinatorConnectionState.DISCONNECTED,
+            api.observeConnectionState(instanceId).first(),
+        )
+    }
+
+    @Test
+    fun `parseProtocolOffer handles full, minimal, malformed and empty bodies`() {
+        val full = parseProtocolOffer("""{"supported":["1.0.0","1.2.0"],"recommended":"1.2.0"}""")
+        assertEquals("1.2.0", full?.recommended?.value)
+        assertEquals(listOf("1.0.0", "1.2.0"), full?.supported?.map { it.value })
+
+        val minimal = parseProtocolOffer("""{"recommended":"1.0.0"}""")
+        assertEquals("1.0.0", minimal?.recommended?.value)
+        assertTrue(minimal!!.supported.isEmpty())
+
+        assertNull(parseProtocolOffer(null))
+        assertNull(parseProtocolOffer(""))
+        assertNull(parseProtocolOffer("not json"))
+        assertNull(parseProtocolOffer("""{"supported":["1.2.0"]}"""))
     }
 
     // ---- getStatus ----------------------------------------------------
@@ -321,8 +489,7 @@ class OkHttpCoordinatorApiTest {
     }
 
     @Test
-    fun `onIo hop frees the caller thread while the blocking call is in flight`() = runTest {
-        // Stronger version of the above: pin the calling coroutine to a
+    fun `onIo hop frees the caller thread while the blocking call is in flight`() = runTest {        // Stronger version of the above: pin the calling coroutine to a
         // single-threaded dispatcher, then concurrently run a second
         // coroutine on that *same* dispatcher that just flips a flag. If
         // onIo{} correctly moves the blocking execute() onto
@@ -353,5 +520,54 @@ class OkHttpCoordinatorApiTest {
         } finally {
             singleThreadedCaller.close()
         }
+    }
+
+    // ---- disconnect (unpair cleanup, M7) ---------------------------------
+
+    @Test
+    fun `disconnect forgets the per-desktop connection state`() = runTest {
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .setBody("""{"supported":["1.2.0"],"recommended":"1.2.0"}"""),
+        )
+        api.negotiateProtocolVersion(instanceId, ProtocolVersion.CURRENT)
+        assertEquals(
+            CoordinatorConnectionState.CONNECTED,
+            api.observeConnectionState(instanceId).first(),
+        )
+
+        api.disconnect(instanceId)
+
+        // The entry is gone, so observing recreates a fresh DISCONNECTED one
+        // instead of resurrecting CONNECTED/AUTH_LOST from before the unpair.
+        assertEquals(
+            CoordinatorConnectionState.DISCONNECTED,
+            api.observeConnectionState(instanceId).first(),
+        )
+    }
+
+    @Test
+    fun `disconnect closes and forgets the chat socket`() = runBlocking {
+        val serverSide = kotlinx.coroutines.CompletableDeferred<WebSocket>()
+        server.enqueue(
+            MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: okhttp3.Response) {
+                    serverSide.complete(webSocket)
+                }
+            }),
+        )
+        val stream = launch { runCatching { api.observeRemoteChat(instanceId).first() } }
+        withTimeout(5_000) {
+            while (api.openChatSocketCount() == 0) delay(10)
+        }
+        assertEquals(1, api.openChatSocketCount())
+
+        api.disconnect(instanceId)
+
+        assertEquals(0, api.openChatSocketCount())
+        // Nothing is writable for that desktop any more.
+        assertTrue(runCatching { api.sendRemoteChatMessage(instanceId, "hi") }.isFailure)
+        serverSide.await().close(1000, null)
+        stream.cancelAndJoin()
     }
 }

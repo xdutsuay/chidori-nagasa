@@ -423,6 +423,12 @@ android {
     }
 }
 
+ksp {
+    // Exported Room schemas live next to the module (app/schemas) so database
+    // migrations can be reviewed in diffs and validated by migration tests.
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 // ── Play Store screenshot organization ───────────────────────────────
 // Paparazzi writes files like "pkg_StoreScreenshots_scene0_hero[French].png"
 // Play Store expects fastlane/metadata/android/{locale}/images/phoneScreenshots/{n}_{name}.png

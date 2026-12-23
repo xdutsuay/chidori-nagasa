@@ -63,6 +63,36 @@ internal object NeedsYouPendingHold {
 
     fun peek(): NeedsYouDeepLink? = pending
 
+    /** Drops the held link (unpaired desktop, or the user moved on). */
+    fun clear() {
+        pending = null
+    }
+
+    /**
+     * Drops a held link when its desktop is no longer paired, so a dead link
+     * can't sit in the slot forever (the inbox/deep-link fallback). Returns
+     * true when something was discarded. The paired list must be loaded
+     * before calling this: an empty set during startup means "unknown", not
+     * "unpaired", and would throw away a perfectly good link.
+     */
+    fun discardIfUnpaired(pairedInstanceIds: Set<String>): Boolean {
+        val link = pending ?: return false
+        if (link.instanceId in pairedInstanceIds) return false
+        pending = null
+        return true
+    }
+
+    /**
+     * Drops the held link when it belongs to [instanceId] (the desktop was just
+     * unpaired), so a tap can't reopen a desktop that no longer exists.
+     */
+    fun discardFor(instanceId: String): Boolean {
+        val link = pending ?: return false
+        if (link.instanceId != instanceId) return false
+        pending = null
+        return true
+    }
+
     /**
      * If [pairedInstanceIds] can resolve the held link, clear and return it.
      * Otherwise leave the pending value untouched and return null.

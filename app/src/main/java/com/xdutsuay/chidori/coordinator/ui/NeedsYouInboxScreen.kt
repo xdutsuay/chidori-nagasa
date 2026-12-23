@@ -30,6 +30,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,6 +45,7 @@ fun NeedsYouInboxScreen(
     onBack: () -> Unit,
     onItemClick: (NeedsYouInboxItem) -> Unit,
     modifier: Modifier = Modifier,
+    staleInstanceIds: Set<String> = emptySet(),
 ) {
     Scaffold(
         modifier = modifier,
@@ -97,6 +99,7 @@ fun NeedsYouInboxScreen(
                 }
             }
             else -> {
+                val groups = groupNeedsYouInboxItems(items, staleInstanceIds)
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
@@ -104,12 +107,48 @@ fun NeedsYouInboxScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(items, key = { "${it.instanceId}:${it.run.runId}" }) { item ->
-                        NeedsYouInboxRow(item = item, onClick = { onItemClick(item) })
+                    groups.forEach { group ->
+                        item(key = "desktop:${group.instanceId}") {
+                            NeedsYouInboxDesktopHeader(group)
+                        }
+                        items(group.items, key = { "${it.instanceId}:${it.run.runId}" }) { item ->
+                            NeedsYouInboxRow(item = item, onClick = { onItemClick(item) })
+                        }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun NeedsYouInboxDesktopHeader(group: NeedsYouInboxGroup) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = group.displayName,
+            style = MaterialTheme.typography.titleSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Text(
+            text = if (group.stale) {
+                stringResource(R.string.needs_you_inbox_unreachable)
+            } else {
+                pluralStringResource(
+                    R.plurals.needs_you_inbox_desktop_runs,
+                    group.items.size,
+                    group.items.size,
+                )
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
 

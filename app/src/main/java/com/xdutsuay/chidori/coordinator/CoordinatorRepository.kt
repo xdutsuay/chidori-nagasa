@@ -1,6 +1,7 @@
 package com.xdutsuay.chidori.coordinator
 
 import android.content.Context
+import com.xdutsuay.chidori.coordinator.discovery.DiscoveryState
 import com.xdutsuay.chidori.coordinator.discovery.InstanceDiscovery
 import com.xdutsuay.chidori.coordinator.discovery.NsdInstanceDiscovery
 import com.xdutsuay.chidori.coordinator.model.AgentRunDetail
@@ -14,17 +15,25 @@ import com.xdutsuay.chidori.coordinator.model.InstanceId
 import com.xdutsuay.chidori.coordinator.model.NotificationsPage
 import com.xdutsuay.chidori.coordinator.model.ManualEndpoint
 import com.xdutsuay.chidori.coordinator.model.PairedInstance
+import com.xdutsuay.chidori.coordinator.model.ProtocolOffer
+import com.xdutsuay.chidori.coordinator.model.ProtocolVersion
 import com.xdutsuay.chidori.coordinator.model.RemoteChatMessage
+import com.xdutsuay.chidori.coordinator.model.resolveActiveDesktop
 import com.xdutsuay.chidori.coordinator.node.DefaultNodeRegistrationCapability
 import com.xdutsuay.chidori.coordinator.node.NodeRegistrationCapability
 import com.xdutsuay.chidori.coordinator.pairing.PairedInstanceStore
 import com.xdutsuay.chidori.coordinator.pairing.PairingManager
 import com.xdutsuay.chidori.coordinator.pairing.PairingManagerImpl
+import com.xdutsuay.chidori.coordinator.pairing.PairingSecretKeys
 import com.xdutsuay.chidori.coordinator.pairing.RoomPairedInstanceStore
 import com.xdutsuay.chidori.coordinator.pairing.data.CoordinatorDatabase
 import com.xdutsuay.chidori.coordinator.transport.CoordinatorApi
 import com.xdutsuay.chidori.coordinator.transport.OkHttpCoordinatorApi
+import com.xdutsuay.chidori.secrets.AndroidKeystoreSecretStore
+import com.xdutsuay.chidori.secrets.SecretStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 
 /**
  * Single entry point for everything in `net/coordinator` (protocol §3.4:
@@ -46,18 +55,26 @@ class CoordinatorRepository(context: Context) {
 
     private val discovery: InstanceDiscovery = NsdInstanceDiscovery(appContext)
 
+    /**
+     * Bearer tokens (Keystore-backed on Android) live outside Room; the
+     * coordinator database only keeps instance metadata.
+     */
+    private val secretStore: SecretStore = AndroidKeystoreSecretStore.create(appContext)
+
     private val pairedInstanceStore: PairedInstanceStore = RoomPairedInstanceStore(
-        CoordinatorDatabase.getInstance(appContext).pairedInstanceDao()
+        CoordinatorDatabase.getInstance(appContext, secretStore).pairedInstanceDao()
     )
 
     private val api: CoordinatorApi = OkHttpCoordinatorApi(
-        authTokenProvider = { instanceId -> pairedInstanceStore.getAuthToken(instanceId) },
+        authTokenProvider = { instanceId ->
+            secretStore.get(PairingSecretKeys.authToken(instanceId.value))
+        },
         endpointProvider = { instanceId ->
             pairedInstanceStore.get(instanceId)?.let { it.lastKnownHost to it.lastKnownPort }
         },
     )
 
-    val pairingManager: PairingManager = PairingManagerImpl(pairedInstanceStore, api)
+    val pairingManager: PairingManager = PairingManagerImpl(pairedInstanceStore, api, secretStore)
 
     val nodeRegistration: NodeRegistrationCapability =
         DefaultNodeRegistrationCapability(appContext, api, pairedInstanceStore)
@@ -65,11 +82,58 @@ class CoordinatorRepository(context: Context) {
     fun observeDiscoveredInstances(): Flow<List<DiscoveredInstance>> =
         discovery.observeDiscoveredInstances()
 
+    fun observeDiscoveryState(): StateFlow<DiscoveryState> = discovery.observeDiscoveryState()
+
     fun startDiscovery() = discovery.startDiscovery()
 
     fun stopDiscovery() = discovery.stopDiscovery()
 
     fun observePairedInstances(): Flow<List<PairedInstance>> = pairingManager.observePairedInstances()
+
+    /**
+     * The durable active desktop (M2): last used wins, never-used rows fall
+     * back to most-recently paired. Derived from the same rows as
+     * [observePairedInstances], so unpairing the active desktop moves the
+     * selection automatically.
+     */
+    fun observeActiveDesktop(): Flow<PairedInstance?> =
+        observePairedInstances().map { resolveActiveDesktop(it) }
+
+    /** Records a successful probe (durable lastSeen, plus the version it reported). */
+    suspend fun recordDesktopSeen(instanceId: InstanceId, protocolVersion: String? = null) =
+        pairedInstanceStore.markSeen(instanceId, System.currentTimeMillis(), protocolVersion)
+
+    /** Records a successful monitor/chat connection (durable lastConnected). */
+    suspend fun recordDesktopConnected(instanceId: InstanceId, protocolVersion: String? = null) =
+        pairedInstanceStore.markConnected(instanceId, System.currentTimeMillis(), protocolVersion)
+
+    /** Makes [instanceId] the active desktop by stamping lastUsedAt. */
+    suspend fun markDesktopUsed(instanceId: InstanceId) =
+        pairedInstanceStore.markUsed(instanceId, System.currentTimeMillis())
+
+    /**
+     * Keeps a paired record's host:port in sync with mDNS re-advertisements
+     * (DHCP changes). Returns true when the stored endpoint was updated.
+     */
+    suspend fun refreshPairedEndpoint(instance: DiscoveredInstance): Boolean =
+        pairingManager.refreshEndpoint(instance)
+
+    /**
+     * Cheap GET /version probe for the Companion screen's connection state.
+     * Throws when the desktop is unreachable; the caller maps that to ERROR.
+     */
+    suspend fun probeInstance(instanceId: InstanceId): ProtocolOffer =
+        api.probeVersion(instanceId)
+
+    /**
+     * Protocol §2.3 negotiation against one paired desktop. Besides returning
+     * the version the desktop will use, this updates the connection state
+     * that the chat surface observes (CONNECTED / UNSUPPORTED_VERSION /
+     * AUTH_LOST / DISCONNECTED), so "update required" and "re-pair" can
+     * actually surface instead of staying invisible.
+     */
+    suspend fun negotiateProtocolVersion(instanceId: InstanceId): ProtocolVersion =
+        api.negotiateProtocolVersion(instanceId, ProtocolVersion.CURRENT)
 
     /**
      * Manual host:port fallback per protocol §2.1 — always available, not
@@ -139,4 +203,11 @@ class CoordinatorRepository(context: Context) {
 
     fun observeConnectionState(instanceId: InstanceId): Flow<CoordinatorConnectionState> =
         api.observeConnectionState(instanceId)
+
+    /**
+     * Unpair cleanup (M7): drops the transport entries that outlive a paired
+     * record (connection state, chat socket) so the desktop can't keep
+     * showing a live stream after it was removed.
+     */
+    suspend fun disconnectDesktop(instanceId: InstanceId) = api.disconnect(instanceId)
 }

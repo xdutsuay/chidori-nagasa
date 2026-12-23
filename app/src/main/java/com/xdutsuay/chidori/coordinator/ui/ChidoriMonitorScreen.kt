@@ -2,12 +2,15 @@ package com.xdutsuay.chidori.coordinator.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,10 +19,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -28,12 +37,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.xdutsuay.chidori.R
 import com.xdutsuay.chidori.coordinator.model.AgentMode
@@ -41,6 +54,7 @@ import com.xdutsuay.chidori.coordinator.model.AgentRunDetail
 import com.xdutsuay.chidori.coordinator.model.AgentRunState
 import com.xdutsuay.chidori.coordinator.model.AgentRunSummary
 import com.xdutsuay.chidori.coordinator.model.CoordinatorStatus
+import com.xdutsuay.chidori.coordinator.model.PairedInstance
 import com.xdutsuay.chidori.coordinator.model.RunPR
 import java.text.DateFormat
 import java.util.Date
@@ -67,17 +81,29 @@ import java.util.Date
 @Composable
 fun ChidoriMonitorContent(
     displayName: String,
+    address: String? = null,
     status: CoordinatorStatus?,
     statusMessage: String? = null,
     runs: List<AgentRunSummary>,
     runningSteps: Map<String, String>,
     lastUpdatedEpochMillis: Long?,
+    /** The shown runs/status predate the current reconnect; keep them but label them. */
+    stale: Boolean = false,
+    /** 401/403: retrying is pointless, the only action is Re-pair. */
+    authLost: Boolean = false,
     selectedRunDetail: AgentRunDetail?,
     runInjectInput: String = "",
     runControlInProgress: Boolean = false,
     nodeOffering: Boolean,
     nodeOfferSupported: Boolean,
     showBackHeader: Boolean,
+    /** Open monitor sessions; more than one means the chip row is shown (M6). */
+    sessionTabs: List<MonitorSessionTab> = emptyList(),
+    /** Paired desktops that can still be opened (empty at the 3-session cap). */
+    openableDesktops: List<PairedInstance> = emptyList(),
+    onSelectSession: (String) -> Unit = {},
+    onCloseSession: (String) -> Unit = {},
+    onOpenSession: (PairedInstance) -> Unit = {},
     onRunClick: (AgentRunSummary) -> Unit,
     onDismissRunDetail: () -> Unit,
     onRunInjectInputChanged: (String) -> Unit = {},
@@ -90,9 +116,22 @@ fun ChidoriMonitorContent(
     onOpenChatClick: () -> Unit,
     onNodeOfferingChange: (Boolean) -> Unit,
     onClose: () -> Unit,
+    onReconnect: () -> Unit = {},
+    onRetryNow: () -> Unit = {},
+    onRepair: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.padding(16.dp)) {
+        if (sessionTabs.isNotEmpty()) {
+            MonitorSessionRow(
+                tabs = sessionTabs,
+                openable = openableDesktops,
+                onSelect = onSelectSession,
+                onClose = onCloseSession,
+                onOpen = onOpenSession,
+            )
+            Spacer(Modifier.height(8.dp))
+        }
         if (showBackHeader) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose) {
@@ -113,17 +152,24 @@ fun ChidoriMonitorContent(
             }
             Spacer(Modifier.height(12.dp))
         }
-        if (status == CoordinatorStatus.DISCONNECTED) {
+        if (authLost) {
+            MonitorAuthLostBanner(displayName = displayName, onRepair = onRepair)
+            Spacer(Modifier.height(8.dp))
+        } else if (status == CoordinatorStatus.DISCONNECTED) {
             MonitorDisconnectBanner(
                 displayName = displayName,
                 detailMessage = statusMessage,
+                onReconnect = onReconnect,
             )
             Spacer(Modifier.height(8.dp))
         }
         StatusCard(
+            address = address,
             status = status,
             statusMessage = statusMessage,
             lastUpdatedEpochMillis = lastUpdatedEpochMillis,
+            stale = stale,
+            onRetryNow = onRetryNow,
         )
         Spacer(Modifier.height(8.dp))
         // CP5: always show Local vs Node so the paired surface never looks ambiguous.
@@ -207,10 +253,86 @@ fun ChidoriMonitorContent(
 }
 
 @Composable
+private fun MonitorSessionRow(
+    tabs: List<MonitorSessionTab>,
+    openable: List<PairedInstance>,
+    onSelect: (String) -> Unit,
+    onClose: (String) -> Unit,
+    onOpen: (PairedInstance) -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+    ) {
+        tabs.forEach { tab ->
+            FilterChip(
+                selected = tab.isVisible,
+                onClick = { onSelect(tab.instanceId) },
+                label = {
+                    Text(
+                        text = tab.displayName,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                trailingIcon = {
+                    IconButton(
+                        onClick = { onClose(tab.instanceId) },
+                        modifier = Modifier.size(20.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = stringResource(
+                                R.string.chidori_monitor_close_session,
+                                tab.displayName,
+                            ),
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                },
+            )
+        }
+        if (openable.isNotEmpty()) {
+            Box {
+                AssistChip(
+                    onClick = { menuOpen = true },
+                    label = { Text(stringResource(R.string.chidori_monitor_open_session)) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                )
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    openable.forEach { desktop ->
+                        DropdownMenuItem(
+                            text = { Text(desktop.displayName) },
+                            onClick = {
+                                menuOpen = false
+                                onOpen(desktop)
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun StatusCard(
+    address: String?,
     status: CoordinatorStatus?,
     statusMessage: String?,
     lastUpdatedEpochMillis: Long?,
+    stale: Boolean,
+    onRetryNow: () -> Unit,
 ) {
     val timeFormat = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -244,6 +366,13 @@ private fun StatusCard(
                     },
                     style = MaterialTheme.typography.bodyLarge,
                 )
+                if (!address.isNullOrBlank()) {
+                    Text(
+                        text = address,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (!statusMessage.isNullOrBlank() && status != CoordinatorStatus.DISCONNECTED) {
                     Text(
                         text = statusMessage,
@@ -252,7 +381,9 @@ private fun StatusCard(
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }
-                if (lastUpdatedEpochMillis != null && status != CoordinatorStatus.DISCONNECTED) {
+                if (lastUpdatedEpochMillis != null &&
+                    (status != CoordinatorStatus.DISCONNECTED || stale)
+                ) {
                     Text(
                         text = stringResource(
                             R.string.chidori_monitor_updated,
@@ -262,6 +393,49 @@ private fun StatusCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                if (stale) {
+                    // Keep the last known board on screen but never let it look
+                    // live: an explicit stale label next to a Retry now action.
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = stringResource(R.string.chidori_monitor_stale),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                        TextButton(onClick = onRetryNow) {
+                            Text(stringResource(R.string.chidori_retry_now))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MonitorAuthLostBanner(displayName: String, onRepair: () -> Unit) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.chidori_monitor_auth_lost_banner, displayName),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                Text(
+                    text = stringResource(R.string.chidori_monitor_auth_lost_detail),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            TextButton(onClick = onRepair) {
+                Text(stringResource(R.string.chidori_repair))
             }
         }
     }
@@ -279,23 +453,31 @@ private fun DotIndicator(color: Color) {
 }
 
 @Composable
-private fun MonitorDisconnectBanner(displayName: String, detailMessage: String?) {
+private fun MonitorDisconnectBanner(displayName: String, detailMessage: String?, onReconnect: () -> Unit) {
     Surface(
         color = MaterialTheme.colorScheme.errorContainer,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-            Text(
-                text = stringResource(R.string.chidori_monitor_disconnected_banner, displayName),
-                style = MaterialTheme.typography.labelMedium,
-            )
-            if (!detailMessage.isNullOrBlank()) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = detailMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.padding(top = 2.dp),
+                    text = stringResource(R.string.chidori_monitor_disconnected_banner, displayName),
+                    style = MaterialTheme.typography.labelMedium,
                 )
+                if (!detailMessage.isNullOrBlank()) {
+                    Text(
+                        text = detailMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+            }
+            TextButton(onClick = onReconnect) {
+                Text(stringResource(R.string.chidori_reconnect))
             }
         }
     }
