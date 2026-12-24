@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -19,10 +20,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,6 +51,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.xdutsuay.chidori.R
@@ -272,6 +282,7 @@ private fun MonitorSessionRow(
             FilterChip(
                 selected = tab.isVisible,
                 onClick = { onSelect(tab.instanceId) },
+                modifier = Modifier.heightIn(min = 48.dp),
                 label = {
                     Text(
                         text = tab.displayName,
@@ -282,7 +293,7 @@ private fun MonitorSessionRow(
                 trailingIcon = {
                     IconButton(
                         onClick = { onClose(tab.instanceId) },
-                        modifier = Modifier.size(20.dp),
+                        modifier = Modifier.size(48.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Close,
@@ -290,7 +301,7 @@ private fun MonitorSessionRow(
                                 R.string.chidori_monitor_close_session,
                                 tab.displayName,
                             ),
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                 },
@@ -300,6 +311,7 @@ private fun MonitorSessionRow(
             Box {
                 AssistChip(
                     onClick = { menuOpen = true },
+                    modifier = Modifier.heightIn(min = 48.dp),
                     label = { Text(stringResource(R.string.chidori_monitor_open_session)) },
                     leadingIcon = {
                         Icon(
@@ -335,6 +347,13 @@ private fun StatusCard(
     onRetryNow: () -> Unit,
 ) {
     val timeFormat = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
+    val statusLabel = when (status) {
+        null -> stringResource(R.string.chidori_status_loading)
+        CoordinatorStatus.IDLE -> stringResource(R.string.chidori_status_idle)
+        CoordinatorStatus.RUNNING -> stringResource(R.string.chidori_status_running)
+        CoordinatorStatus.ERROR -> stringResource(R.string.chidori_status_error)
+        CoordinatorStatus.DISCONNECTED -> stringResource(R.string.chidori_status_disconnected)
+    }
     Card(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -343,28 +362,28 @@ private fun StatusCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (status == null) {
-                CircularProgressIndicator(modifier = Modifier.height(16.dp).width(16.dp))
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .height(16.dp)
+                        .width(16.dp)
+                        .semantics { contentDescription = statusLabel },
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                )
             } else {
                 val color = when (status) {
-                    CoordinatorStatus.IDLE -> MaterialTheme.colorScheme.outline
+                    CoordinatorStatus.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
                     CoordinatorStatus.RUNNING -> MaterialTheme.colorScheme.primary
                     CoordinatorStatus.ERROR -> MaterialTheme.colorScheme.error
                     CoordinatorStatus.DISCONNECTED -> MaterialTheme.colorScheme.error
                 }
-                DotIndicator(color)
+                DotIndicator(color = color, contentDescription = statusLabel)
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = when (status) {
-                        null -> stringResource(R.string.chidori_status_loading)
-                        CoordinatorStatus.IDLE -> stringResource(R.string.chidori_status_idle)
-                        CoordinatorStatus.RUNNING -> stringResource(R.string.chidori_status_running)
-                        CoordinatorStatus.ERROR -> stringResource(R.string.chidori_status_error)
-                        CoordinatorStatus.DISCONNECTED ->
-                            stringResource(R.string.chidori_status_disconnected)
-                    },
-                    style = MaterialTheme.typography.bodyLarge,
+                    text = statusLabel,
+                    style = MaterialTheme.typography.titleSmall,
                 )
                 if (!address.isNullOrBlank()) {
                     Text(
@@ -401,8 +420,12 @@ private fun StatusCard(
                             text = stringResource(R.string.chidori_monitor_stale),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.weight(1f),
                         )
-                        TextButton(onClick = onRetryNow) {
+                        TextButton(
+                            onClick = onRetryNow,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
                             Text(stringResource(R.string.chidori_retry_now))
                         }
                     }
@@ -414,27 +437,44 @@ private fun StatusCard(
 
 @Composable
 private fun MonitorAuthLostBanner(displayName: String, onRepair: () -> Unit) {
+    val title = stringResource(R.string.chidori_monitor_auth_lost_banner, displayName)
+    val detail = stringResource(R.string.chidori_monitor_auth_lost_detail)
     Surface(
         color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        shape = MaterialTheme.shapes.medium,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Icon(Icons.Outlined.Lock, contentDescription = null)
+            Spacer(Modifier.width(12.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clearAndSetSemantics {
+                        contentDescription = "$title. $detail"
+                        liveRegion = LiveRegionMode.Polite
+                    },
+            ) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
                 Text(
-                    text = stringResource(R.string.chidori_monitor_auth_lost_banner, displayName),
-                    style = MaterialTheme.typography.labelMedium,
-                )
-                Text(
-                    text = stringResource(R.string.chidori_monitor_auth_lost_detail),
+                    text = detail,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.padding(top = 2.dp),
+                    modifier = Modifier.padding(top = 4.dp),
                 )
             }
-            TextButton(onClick = onRepair) {
+            TextButton(
+                onClick = onRepair,
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                ),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
                 Text(stringResource(R.string.chidori_repair))
             }
         }
@@ -442,41 +482,63 @@ private fun MonitorAuthLostBanner(displayName: String, onRepair: () -> Unit) {
 }
 
 @Composable
-private fun DotIndicator(color: Color) {
-    Spacer(
+private fun DotIndicator(color: Color, contentDescription: String) {
+    Box(
         modifier = Modifier
             .height(12.dp)
             .width(12.dp)
             .clip(CircleShape)
-            .background(color),
+            .background(color)
+            .semantics { this.contentDescription = contentDescription },
     )
 }
 
 @Composable
 private fun MonitorDisconnectBanner(displayName: String, detailMessage: String?, onReconnect: () -> Unit) {
+    val title = stringResource(R.string.chidori_monitor_disconnected_banner, displayName)
+    val summary = if (detailMessage.isNullOrBlank()) {
+        title
+    } else {
+        stringResource(R.string.chidori_link_detail_description, title, detailMessage)
+    }
     Surface(
         color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        shape = MaterialTheme.shapes.medium,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = stringResource(R.string.chidori_monitor_disconnected_banner, displayName),
-                    style = MaterialTheme.typography.labelMedium,
-                )
+            Icon(Icons.Outlined.WifiOff, contentDescription = null)
+            Spacer(Modifier.width(12.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clearAndSetSemantics {
+                        contentDescription = summary
+                        liveRegion = LiveRegionMode.Polite
+                    },
+            ) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
                 if (!detailMessage.isNullOrBlank()) {
                     Text(
                         text = detailMessage,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(top = 2.dp),
+                        modifier = Modifier.padding(top = 4.dp),
                     )
                 }
             }
-            TextButton(onClick = onReconnect) {
+            TextButton(
+                onClick = onReconnect,
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                ),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
                 Text(stringResource(R.string.chidori_reconnect))
             }
         }
@@ -576,7 +638,11 @@ private fun RunRow(run: AgentRunSummary, currentStep: String?, onClick: () -> Un
                     )
                 }
             }
-            TextButton(onClick = onClick) { Text(stringResource(R.string.chidori_view_run)) }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

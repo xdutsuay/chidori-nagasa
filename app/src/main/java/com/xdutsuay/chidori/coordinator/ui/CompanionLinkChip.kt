@@ -1,6 +1,12 @@
 package com.xdutsuay.chidori.coordinator.ui
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.padding
@@ -12,15 +18,21 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.xdutsuay.chidori.R
+import com.xdutsuay.chidori.computer.ComputerMotion
+import com.xdutsuay.chidori.computer.rememberComputerAnimationsEnabled
 
 /**
  * Shared rendering of one desktop's Companion link state (M3): the colored
@@ -36,8 +48,10 @@ internal fun companionStateColor(state: CompanionLinkState): Color = when (state
     CompanionLinkState.ERROR,
     CompanionLinkState.AUTH_LOST,
     CompanionLinkState.UPDATE_REQUIRED -> MaterialTheme.colorScheme.error
+    // Neutral states read as quiet on-surfaceVariant rather than a faint
+    // outline, keeping "not checked yet" legible in both light and dark themes.
     CompanionLinkState.DISCOVERING,
-    CompanionLinkState.DISCONNECTED -> MaterialTheme.colorScheme.outline
+    CompanionLinkState.DISCONNECTED -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
 internal fun companionStateLabel(state: CompanionLinkState): Int = when (state) {
@@ -80,19 +94,84 @@ internal fun linkChipLabel(
     else -> stringResource(companionStateLabel(state))
 }
 
+/**
+ * One TalkBack-friendly state summary for a chip or dot. Distinguishes
+ * "not checked yet" from "not connected", and appends the actionable detail
+ * for attention states so TalkBack never has to infer urgency from color.
+ */
 @Composable
-internal fun LinkDot(color: Color) {
-    Spacer(
+internal fun linkChipDescription(
+    desktopName: String,
+    text: String,
+    state: CompanionLinkState,
+    hasProbe: Boolean = true,
+    detail: String? = null,
+): String {
+    val base = if (!hasProbe && state == CompanionLinkState.DISCONNECTED) {
+        stringResource(R.string.chidori_link_not_checked_description, desktopName)
+    } else {
+        stringResource(R.string.chidori_link_chip_description, desktopName, text)
+    }
+    val needsDetail = state == CompanionLinkState.ERROR ||
+        state == CompanionLinkState.AUTH_LOST ||
+        state == CompanionLinkState.UPDATE_REQUIRED
+    return if (needsDetail && !detail.isNullOrBlank()) {
+        stringResource(R.string.chidori_link_detail_description, base, detail)
+    } else {
+        base
+    }
+}
+
+/**
+ * Calm status dot following the project's quiet-motion convention
+ * ([ComputerMotion]): CONNECTED is a steady, pulse-free dot; in-progress
+ * states breathe softly at 1.6 s and stop entirely when system animations are
+ * removed. [contentDescription] is optional for decorative dots inside a chip
+ * that already supplies one combined description.
+ */
+@Composable
+internal fun LinkDot(
+    color: Color,
+    state: CompanionLinkState? = null,
+    contentDescription: String? = null,
+) {
+    val animationsEnabled = rememberComputerAnimationsEnabled()
+    val breathe = (state == CompanionLinkState.RECONNECTING ||
+        state == CompanionLinkState.PAIRING) && animationsEnabled
+    val alpha = if (breathe) {
+        val pulse = rememberInfiniteTransition(label = "companionLinkPulse")
+        pulse.animateFloat(
+            initialValue = 1f,
+            targetValue = ComputerMotion.PULSE_MIN_ALPHA,
+            animationSpec = infiniteRepeatable(
+                animation = tween(ComputerMotion.PULSE_PERIOD_MS / 2),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "companionLinkPulseAlpha",
+        ).value
+    } else {
+        1f
+    }
+    Box(
         modifier = Modifier
             .size(10.dp)
+            .alpha(alpha)
             .clip(CircleShape)
-            .background(color),
+            .background(color)
+            .then(
+                if (contentDescription != null) {
+                    Modifier.semantics { this.contentDescription = contentDescription }
+                } else {
+                    Modifier
+                },
+            ),
     )
 }
 
 /**
  * Small state pill. The visual dot/text are replaced for TalkBack by one
- * description ([desktopName] + label), so color alone never carries the state.
+ * description ([desktopName] + label), announced politely when the state
+ * changes, so color or motion alone never carries the state.
  */
 @Composable
 internal fun LinkChip(
@@ -100,18 +179,30 @@ internal fun LinkChip(
     color: Color,
     desktopName: String,
     modifier: Modifier = Modifier,
+    state: CompanionLinkState? = null,
+    hasProbe: Boolean = true,
+    detail: String? = null,
 ) {
-    val description = stringResource(R.string.chidori_link_chip_description, desktopName, text)
+    val description = linkChipDescription(
+        desktopName = desktopName,
+        text = text,
+        state = state ?: CompanionLinkState.DISCONNECTED,
+        hasProbe = hasProbe,
+        detail = detail,
+    )
     Row(
         modifier = modifier
             .clip(MaterialTheme.shapes.small)
             .background(color.copy(alpha = 0.12f))
-            .padding(horizontal = 8.dp, vertical = 2.dp)
-            .clearAndSetSemantics { contentDescription = description },
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+            .clearAndSetSemantics {
+                contentDescription = description
+                liveRegion = LiveRegionMode.Polite
+            },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        LinkDot(color)
-        Spacer(Modifier.width(6.dp))
+        LinkDot(color = color, state = state)
+        Spacer(Modifier.width(8.dp))
         Text(
             text = text,
             style = MaterialTheme.typography.labelMedium,

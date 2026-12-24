@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -208,6 +210,7 @@ private fun ConnectionBanner(
         authLost || connectionState == CoordinatorConnectionState.AUTH_LOST ->
             BannerRow(
                 container = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
                 text = stringResource(R.string.chidori_chat_auth_lost, displayName),
                 actionLabel = stringResource(R.string.chidori_repair),
                 onAction = onRepair,
@@ -222,6 +225,7 @@ private fun ConnectionBanner(
         reconnectAttempt > 0 ->
             BannerRow(
                 container = MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
                 text = stringResource(R.string.chidori_chat_reconnecting, reconnectAttempt),
                 actionLabel = stringResource(R.string.chidori_retry_now),
                 onAction = onRetry,
@@ -230,24 +234,33 @@ private fun ConnectionBanner(
         connectionState == CoordinatorConnectionState.UNSUPPORTED_VERSION ->
             BannerRow(
                 container = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
                 text = stringResource(R.string.chidori_chat_update_required),
             )
 
         connectionState == CoordinatorConnectionState.CONNECTING ->
-            Surface(color = MaterialTheme.colorScheme.surfaceVariant, modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Text(
                     text = stringResource(R.string.chidori_chat_connecting),
                     style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
 
         else ->
-            Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Text(
                     text = stringResource(R.string.chidori_chat_disconnected, displayName),
                     style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
     }
@@ -257,14 +270,19 @@ private fun ConnectionBanner(
 @Composable
 private fun BannerRow(
     container: Color,
+    contentColor: Color,
     text: String,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
-    Surface(color = container, modifier = Modifier.fillMaxWidth()) {
+    Surface(
+        color = container,
+        contentColor = contentColor,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 16.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
         ) {
             Text(
                 text = text,
@@ -274,7 +292,13 @@ private fun BannerRow(
                     .padding(vertical = 6.dp),
             )
             if (actionLabel != null && onAction != null) {
-                TextButton(onClick = onAction) { Text(actionLabel) }
+                TextButton(
+                    onClick = onAction,
+                    colors = ButtonDefaults.textButtonColors(contentColor = contentColor),
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(actionLabel)
+                }
             }
         }
     }

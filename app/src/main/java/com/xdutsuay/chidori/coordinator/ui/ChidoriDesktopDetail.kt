@@ -1,11 +1,13 @@
 package com.xdutsuay.chidori.coordinator.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -15,11 +17,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -27,7 +31,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.xdutsuay.chidori.R
@@ -74,6 +80,9 @@ internal fun ChidoriDesktopDetailContent(
         hasProbe = row.hasProbe,
     )
     val metadata = desktopMetadata(instance, nowEpochMillis)
+    // UPDATE_REQUIRED already renders link.detail in the compatibility line above.
+    val attentionState = row.state == CompanionLinkState.ERROR ||
+        row.state == CompanionLinkState.AUTH_LOST
 
     Column(
         modifier = modifier
@@ -83,31 +92,46 @@ internal fun ChidoriDesktopDetailContent(
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Outlined.Computer,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.primary,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.size(40.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Computer,
+                            contentDescription = null,
+                            modifier = Modifier.padding(8.dp),
+                        )
+                    }
                     Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 text = instance.displayName,
                                 style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                             if (isActive) {
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = stringResource(R.string.chidori_active),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
+                                Spacer(Modifier.width(8.dp))
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    shape = MaterialTheme.shapes.small,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.chidori_active),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
                             }
                         }
                         Text(
                             text = "${instance.lastKnownHost}:${instance.lastKnownPort}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 2.dp),
                         )
                     }
                 }
@@ -116,8 +140,11 @@ internal fun ChidoriDesktopDetailContent(
                     text = chipText,
                     color = color,
                     desktopName = instance.displayName,
+                    state = row.state,
+                    hasProbe = row.hasProbe,
+                    detail = link?.detail,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
                 Text(
                     text = protocolCompatibilityText(instance, row.state, link?.detail),
                     style = MaterialTheme.typography.bodySmall,
@@ -136,17 +163,31 @@ internal fun ChidoriDesktopDetailContent(
                     )
                 }
                 val detail = link?.detail
-                if (!detail.isNullOrBlank() &&
-                    (row.state == CompanionLinkState.ERROR ||
-                        row.state == CompanionLinkState.RECONNECTING ||
-                        row.state == CompanionLinkState.AUTH_LOST)
-                ) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = detail,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                if (!detail.isNullOrBlank() && attentionState) {
+                    val detailDescription = stringResource(
+                        R.string.chidori_link_detail_description,
+                        instance.displayName,
+                        detail,
                     )
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .semantics {
+                                    contentDescription = detailDescription
+                                    liveRegion = LiveRegionMode.Polite
+                                },
+                        )
+                    }
                 }
             }
         }
@@ -163,16 +204,23 @@ internal fun ChidoriDesktopDetailContent(
                         text = stringResource(R.string.chidori_pairing_resume_body),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
                     )
                     Spacer(Modifier.height(8.dp))
-                    Row {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (recovery.canResume) {
-                            TextButton(onClick = onResumePairing) {
+                            TextButton(
+                                onClick = onResumePairing,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
                                 Text(stringResource(R.string.chidori_pairing_resume_action))
                             }
                         }
                         if (recovery.canCancel) {
-                            TextButton(onClick = onCancelPairing) {
+                            TextButton(
+                                onClick = onCancelPairing,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
                                 Text(stringResource(R.string.chidori_pairing_cancel_action))
                             }
                         }
@@ -186,7 +234,9 @@ internal fun ChidoriDesktopDetailContent(
         OutlinedButton(
             onClick = onUseForChat,
             enabled = !isActive,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp),
         ) {
             if (isActive) {
                 Icon(
@@ -207,10 +257,20 @@ internal fun ChidoriDesktopDetailContent(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Button(onClick = onMonitor, modifier = Modifier.weight(1f)) {
+            Button(
+                onClick = onMonitor,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp),
+            ) {
                 Text(stringResource(R.string.chidori_monitor_action))
             }
-            FilledTonalButton(onClick = onChat, modifier = Modifier.weight(1f)) {
+            FilledTonalButton(
+                onClick = onChat,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp),
+            ) {
                 Text(stringResource(R.string.chidori_chat_action))
             }
         }
@@ -233,33 +293,51 @@ internal fun ChidoriDesktopDetailContent(
                             text = stringResource(R.string.chidori_node_offer_subtitle),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(top = 4.dp),
                         )
                     }
                     val nodeSwitchDescription = stringResource(R.string.chidori_node_offer_title)
                     Switch(
                         checked = nodeOffering,
                         onCheckedChange = onNodeOfferingChange,
-                        modifier = Modifier.semantics {
-                            contentDescription = nodeSwitchDescription
-                        },
+                        modifier = Modifier
+                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .semantics { contentDescription = nodeSwitchDescription },
                     )
                 }
             }
         }
 
         Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TextButton(onClick = onReconnect, enabled = row.canReconnect) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            TextButton(
+                onClick = onReconnect,
+                enabled = row.canReconnect,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp),
+            ) {
                 Text(stringResource(R.string.chidori_reconnect))
             }
-            TextButton(onClick = onRepair) {
+            TextButton(
+                onClick = onRepair,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp),
+            ) {
                 Text(stringResource(R.string.chidori_repair))
             }
-            TextButton(onClick = onUnpair) {
-                Text(
-                    text = stringResource(R.string.chidori_unpair),
-                    color = MaterialTheme.colorScheme.error,
-                )
+            TextButton(
+                onClick = onUnpair,
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp),
+            ) {
+                Text(stringResource(R.string.chidori_unpair))
             }
         }
     }

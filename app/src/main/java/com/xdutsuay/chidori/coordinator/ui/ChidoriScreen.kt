@@ -3,13 +3,16 @@
 package com.xdutsuay.chidori.coordinator.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -18,7 +21,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.Wifi
+import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -641,7 +646,7 @@ private fun ChidoriBody(
     Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())
-            .padding(16.dp)
+            .padding(16.dp),
     ) {
         Text(
             text = stringResource(R.string.chidori_desktop_intro),
@@ -650,9 +655,10 @@ private fun ChidoriBody(
         )
         Spacer(Modifier.height(16.dp))
 
-        // With nothing paired and discovery failed there is no aggregate to
-        // summarize; the Nearby section already carries the failure hint.
-        if (pairedInstances.isNotEmpty() || discoveryState != DiscoveryState.FAILED) {
+        // With nothing paired there is no aggregate to summarize: the Nearby
+        // section already carries the discovery / failure state without
+        // repeating "Looking for chidori instances…" twice.
+        if (pairedInstances.isNotEmpty()) {
             CompanionAggregateHeader(
                 summary = summary,
                 counts = counts,
@@ -668,14 +674,14 @@ private fun ChidoriBody(
             Spacer(Modifier.height(8.dp))
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 shape = MaterialTheme.shapes.medium,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Text(
                     text = message,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                 )
             }
         }
@@ -703,16 +709,23 @@ private fun ChidoriBody(
                         text = stringResource(R.string.chidori_pairing_resume_body),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
                     )
                     Spacer(Modifier.height(8.dp))
-                    Row {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (recovery.canResume) {
-                            TextButton(onClick = { onResumePairing(unfinished) }) {
+                            TextButton(
+                                onClick = { onResumePairing(unfinished) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
                                 Text(stringResource(R.string.chidori_pairing_resume_action))
                             }
                         }
                         if (recovery.canCancel) {
-                            TextButton(onClick = { onCancelPairing(unfinished.instanceId) }) {
+                            TextButton(
+                                onClick = { onCancelPairing(unfinished.instanceId) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
                                 Text(stringResource(R.string.chidori_pairing_cancel_action))
                             }
                         }
@@ -723,20 +736,21 @@ private fun ChidoriBody(
 
         Spacer(Modifier.height(24.dp))
 
-        Text(
-            text = stringResource(R.string.chidori_paired_section),
-            style = MaterialTheme.typography.titleMedium,
+        CompanionSectionHeader(
+            title = stringResource(R.string.chidori_paired_section),
+            trailing = if (pairedInstances.isEmpty()) {
+                null
+            } else {
+                pluralStringResource(
+                    R.plurals.chidori_desktops_count,
+                    pairedInstances.size,
+                    pairedInstances.size,
+                )
+            },
         )
         Spacer(Modifier.height(8.dp))
         if (pairedInstances.isEmpty()) {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = stringResource(R.string.chidori_no_desktops_paired),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(16.dp),
-                )
-            }
+            NoPairedDesktopsCard()
         } else {
             pairedInstances.forEach { paired ->
                 PairedInstanceRow(
@@ -754,34 +768,18 @@ private fun ChidoriBody(
                 Spacer(Modifier.height(8.dp))
             }
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(20.dp))
 
-        Text(
-            text = stringResource(R.string.chidori_discovered_section),
-            style = MaterialTheme.typography.titleMedium,
+        CompanionSectionHeader(
+            title = stringResource(R.string.chidori_discovered_section),
+            trailing = if (nearby.isEmpty()) null else stringResource(R.string.chidori_found_nearby, nearby.size),
         )
         Spacer(Modifier.height(8.dp))
         when {
-            discoveryState == DiscoveryState.FAILED -> Text(
-                text = stringResource(R.string.chidori_discovery_failed),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
+            discoveryState == DiscoveryState.FAILED -> DiscoveryFailedCard()
+            nearby.isEmpty() -> DiscoveryProgressCard(
+                starting = discoveryState == DiscoveryState.STARTING,
             )
-            nearby.isEmpty() -> Row(verticalAlignment = Alignment.CenterVertically) {
-                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = stringResource(
-                        if (discoveryState == DiscoveryState.ACTIVE) {
-                            R.string.chidori_discovering
-                        } else {
-                            R.string.chidori_discovery_starting
-                        }
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
             else -> nearby.forEach { instance ->
                 DiscoveredInstanceRow(
                     instance = instance,
@@ -828,9 +826,144 @@ private fun ChidoriBody(
             // can't strand a dialog whose codes can never match.
             onClick = onBeginManualPairing,
             enabled = manualHost.isNotBlank() && manualPort.isNotBlank() && pairingInProgressFor == null,
-            modifier = Modifier.align(Alignment.End),
+            modifier = Modifier
+                .align(Alignment.End)
+                .heightIn(min = 48.dp),
         ) {
             Text(stringResource(R.string.chidori_pair))
+        }
+    }
+}
+
+@Composable
+private fun CompanionSectionHeader(title: String, trailing: String?) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            modifier = Modifier.weight(1f),
+        )
+        if (trailing != null) {
+            Text(
+                text = trailing,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** Explicit, actionable empty state — distinct from an unchecked or failed link. */
+@Composable
+private fun NoPairedDesktopsCard() {
+    val title = stringResource(R.string.chidori_no_desktops_paired_title)
+    val body = stringResource(R.string.chidori_no_desktops_paired)
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+                .clearAndSetSemantics { contentDescription = "$title. $body" },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Computer,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = body,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+/** High-contrast, TalkBack-friendly summary when NSD discovery cannot start. */
+@Composable
+private fun DiscoveryFailedCard() {
+    val title = stringResource(R.string.chidori_discovery_failed_title)
+    val body = stringResource(R.string.chidori_discovery_failed)
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+                .clearAndSetSemantics {
+                    contentDescription = "$title. $body"
+                    liveRegion = LiveRegionMode.Polite
+                },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.WifiOff, contentDescription = null)
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = body,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Calm in-progress state with an explicit manual fallback so a quiet network
+ * never reads as "searching forever". Uses the same breathing dot as a
+ * reconnecting link (pulse-free when animations are removed).
+ */
+@Composable
+private fun DiscoveryProgressCard(starting: Boolean) {
+    val message = stringResource(
+        if (starting) R.string.chidori_discovery_starting else R.string.chidori_discovering,
+    )
+    val hint = stringResource(R.string.chidori_discovery_hint)
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp)
+                .clearAndSetSemantics { contentDescription = "$message $hint" },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LinkDot(
+                color = MaterialTheme.colorScheme.tertiary,
+                state = CompanionLinkState.RECONNECTING,
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    text = hint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
         }
     }
 }
@@ -847,29 +980,37 @@ private fun CompanionAggregateHeader(
     nearbyCount: Int,
 ) {
     val color = companionStateColor(summary)
+    val summaryLabel = stringResource(companionStateLabel(summary))
+    val countsLine = aggregateLine(counts, nearbyCount)
     Card(modifier = Modifier.fillMaxWidth()) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            LinkDot(color)
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                LinkDot(
+                    color = color,
+                    state = summary,
+                    contentDescription = summaryLabel,
+                )
+                Spacer(Modifier.width(12.dp))
                 Text(
-                    text = stringResource(companionStateLabel(summary)),
+                    text = summaryLabel,
                     style = MaterialTheme.typography.titleSmall,
                     color = color,
-                )
-                Text(
-                    text = aggregateLine(counts, nearbyCount),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
             }
+            Text(
+                text = countsLine,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 22.dp),
+            )
         }
     }
 }
@@ -907,11 +1048,21 @@ private fun aggregateLine(counts: DesktopCounts, nearbyCount: Int): String {
         if (counts.reconnecting > 0) {
             add(stringResource(R.string.chidori_desktops_reconnecting, counts.reconnecting))
         }
+        if (counts.offline > 0) {
+            add(pluralStringResource(R.plurals.chidori_desktops_problem, counts.offline, counts.offline))
+        }
+        if (counts.unchecked > 0) {
+            add(pluralStringResource(R.plurals.chidori_desktops_unchecked, counts.unchecked, counts.unchecked))
+        }
     }
     return parts.joinToString(" · ")
 }
 
-
+/**
+ * One paired desktop: radio selection and quick action share the identity
+ * row, while the status chip gets its own full-width line so long labels
+ * ("Desktop restarted — re-pair needed") are never squeezed or clipped.
+ */
 @Composable
 private fun PairedInstanceRow(
     paired: PairedInstance,
@@ -937,61 +1088,115 @@ private fun PairedInstanceRow(
         hasProbe = row.hasProbe,
     )
     val metadata = desktopMetadata(paired, nowEpochMillis)
-    val selectDescription = stringResource(R.string.chidori_select_active_desktop, paired.displayName)
-    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-        Row(
+    val selectDescription = stringResource(
+        if (isActive) R.string.chidori_active_desktop_selected else R.string.chidori_select_active_desktop,
+        paired.displayName,
+    )
+    Card(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (isActive) {
+                    Modifier.border(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
+                        shape = MaterialTheme.shapes.medium,
+                    )
+                } else {
+                    Modifier
+                },
+            ),
+    ) {
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 4.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 12.dp),
         ) {
-            RadioButton(
-                selected = isActive,
-                onClick = onSelectActive,
-                modifier = Modifier.semantics { contentDescription = selectDescription },
-            )
-            Spacer(Modifier.width(4.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(paired.displayName, style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    text = "${paired.lastKnownHost}:${paired.lastKnownPort}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = isActive,
+                    onClick = onSelectActive,
+                    modifier = Modifier
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        .semantics(mergeDescendants = false) { contentDescription = selectDescription },
                 )
-                Spacer(Modifier.height(4.dp))
-                LinkChip(text = chipText, color = color, desktopName = paired.displayName)
-                if (!metadata.isEmpty) {
-                    Spacer(Modifier.height(4.dp))
-                    // The chip already names the version when connected.
-                    DesktopMetadataText(
-                        metadata = if (row.state == CompanionLinkState.CONNECTED) {
-                            metadata.copy(protocolVersion = null)
-                        } else {
-                            metadata
-                        },
-                    )
-                }
-                val detail = link?.detail
-                if (!detail.isNullOrBlank() &&
-                    (row.state == CompanionLinkState.ERROR ||
-                        row.state == CompanionLinkState.UPDATE_REQUIRED)
-                ) {
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = detail,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
+                        text = paired.displayName,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    Text(
+                        text = "${paired.lastKnownHost}:${paired.lastKnownPort}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                when {
+                    row.needsRepair -> TextButton(
+                        onClick = onRepair,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(stringResource(R.string.chidori_repair))
+                    }
+                    row.canReconnect -> TextButton(
+                        onClick = onReconnect,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(stringResource(R.string.chidori_reconnect))
+                    }
                 }
             }
-            when {
-                row.needsRepair -> TextButton(onClick = onRepair) {
-                    Text(stringResource(R.string.chidori_repair))
-                }
-                row.canReconnect -> TextButton(onClick = onReconnect) {
-                    Text(stringResource(R.string.chidori_reconnect))
-                }
+            Spacer(Modifier.height(8.dp))
+            LinkChip(
+                text = chipText,
+                color = color,
+                desktopName = paired.displayName,
+                state = row.state,
+                hasProbe = row.hasProbe,
+                detail = link?.detail,
+            )
+            if (!metadata.isEmpty) {
+                Spacer(Modifier.height(6.dp))
+                // The chip already names the version when connected.
+                DesktopMetadataText(
+                    metadata = if (row.state == CompanionLinkState.CONNECTED) {
+                        metadata.copy(protocolVersion = null)
+                    } else {
+                        metadata
+                    },
+                )
+            }
+            val detail = link?.detail
+            if (!detail.isNullOrBlank() &&
+                (row.state == CompanionLinkState.ERROR ||
+                    row.state == CompanionLinkState.UPDATE_REQUIRED ||
+                    row.state == CompanionLinkState.AUTH_LOST)
+            ) {
+                val detailDescription = stringResource(
+                    R.string.chidori_link_detail_description,
+                    paired.displayName,
+                    detail,
+                )
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .semantics {
+                            contentDescription = detailDescription
+                            liveRegion = LiveRegionMode.Polite
+                        },
+                )
             }
         }
     }
@@ -1007,11 +1212,14 @@ private fun DiscoveredInstanceRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Icon(
                     imageVector = Icons.Outlined.Wifi,
                     contentDescription = null,
@@ -1019,7 +1227,12 @@ private fun DiscoveredInstanceRow(
                 )
                 Spacer(Modifier.width(12.dp))
                 Column {
-                    Text(instance.displayName, style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        instance.displayName,
+                        style = MaterialTheme.typography.bodyLarge,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                     Text(
                         text = "${instance.host}:${instance.port}",
                         style = MaterialTheme.typography.bodySmall,
@@ -1027,7 +1240,12 @@ private fun DiscoveredInstanceRow(
                     )
                 }
             }
-            Button(onClick = onPairClick, enabled = !isPairing) {
+            Spacer(Modifier.width(8.dp))
+            Button(
+                onClick = onPairClick,
+                enabled = !isPairing,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
                 Text(
                     if (isPairing) {
                         stringResource(R.string.chidori_pairing_in_progress)
@@ -1089,7 +1307,21 @@ private fun PairingSheetDialog(
             dismissOnBackPress = dismissible,
             dismissOnClickOutside = false,
         ),
-        icon = { Icon(Icons.Outlined.CheckCircle, contentDescription = null) },
+        icon = {
+            Icon(
+                imageVector = if (stage == PairingStage.CONNECTED) {
+                    Icons.Outlined.CheckCircle
+                } else {
+                    Icons.Outlined.Computer
+                },
+                contentDescription = null,
+                tint = if (stage == PairingStage.CONNECTED) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        },
         title = {
             Column {
                 Text(stringResource(R.string.chidori_pairing_sheet_title, target.displayName))
@@ -1115,9 +1347,11 @@ private fun PairingSheetDialog(
                 ) {
                     LinearProgressIndicator(
                         progress = { stage.stepNumber.toFloat() / PairingStage.entries.size },
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(4.dp),
+                            .height(6.dp),
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(stageLabel, style = MaterialTheme.typography.labelLarge)
@@ -1157,7 +1391,7 @@ private fun PairingSheetDialog(
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 text = error,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.semantics {
                                     contentDescription = codeErrorDescription ?: error
@@ -1167,7 +1401,11 @@ private fun PairingSheetDialog(
                         }
                     }
                     PairingStage.VERIFYING -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
                         Spacer(Modifier.width(8.dp))
                         Text(stringResource(R.string.chidori_pairing_stage_verifying_body, target.displayName))
                     }
@@ -1199,10 +1437,14 @@ private fun PairingSheetDialog(
                 PairingStage.ENTER_CODE -> TextButton(
                     onClick = { onConfirm(code) },
                     enabled = code.isNotBlank(),
+                    modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text(stringResource(R.string.chidori_confirm))
                 }
-                PairingStage.CONNECTED -> TextButton(onClick = onDismiss) {
+                PairingStage.CONNECTED -> TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
                     Text(stringResource(android.R.string.ok))
                 }
                 PairingStage.CONTACTING,
@@ -1211,7 +1453,12 @@ private fun PairingSheetDialog(
         },
         dismissButton = {
             if (stage == PairingStage.ENTER_CODE) {
-                TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
+                TextButton(
+                    onClick = onCancel,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(stringResource(R.string.cancel))
+                }
             }
         },
     )
@@ -1236,10 +1483,20 @@ private fun UnpairConfirmDialog(
             )
         },
         confirmButton = {
-            TextButton(onClick = onConfirm) { Text(stringResource(R.string.chidori_unpair)) }
+            TextButton(
+                onClick = onConfirm,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(stringResource(R.string.chidori_unpair))
+            }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(stringResource(R.string.cancel))
+            }
         },
     )
 }

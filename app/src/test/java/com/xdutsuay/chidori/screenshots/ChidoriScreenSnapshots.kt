@@ -110,9 +110,11 @@ class ChidoriScreenSnapshots {
         monitorRuns: List<AgentRunSummary> = emptyList(),
         pairingSheet: PairingSheetState = PairingSheetState.Hidden,
         pairingInProgressFor: InstanceId? = null,
+        darkTheme: Boolean = true,
+        nodeOfferSupported: Boolean? = null,
     ) {
         paparazzi.snapshot {
-            PlaygroundTheme(isDarkTheme = true, isDynamicColor = false) {
+            PlaygroundTheme(isDarkTheme = darkTheme, isDynamicColor = false) {
                 CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides FakeBackPressOwner()) {
                     ChidoriScreen(
                         discoveredInstances = discovered,
@@ -132,7 +134,7 @@ class ChidoriScreenSnapshots {
                         monitorRunDetail = null,
                         monitorSessionTabs = monitorTabs,
                         nodeOfferingForId = null,
-                        nodeOfferSupported = detail != null,
+                        nodeOfferSupported = nodeOfferSupported ?: (detail != null),
                         onManualHostChanged = {},
                         onManualPortChanged = {},
                         onBeginPairing = {},
@@ -275,6 +277,118 @@ class ChidoriScreenSnapshots {
         screen(
             paired = listOf(unfinished),
             links = emptyMap(),
+        )
+    }
+
+    /** Every status chip at once: connected, reconnecting, error, update-required, auth-lost, unchecked. */
+    @Test
+    fun companionHub_statusMatrix() {
+        val server = studio.copy(
+            instanceId = InstanceId("desktop-e"),
+            displayName = "Living room server",
+            lastKnownHost = "192.168.1.60",
+        )
+        val laptop = studio.copy(
+            instanceId = InstanceId("desktop-f"),
+            displayName = "Travel laptop",
+            lastKnownHost = "192.168.1.77",
+        )
+        screen(
+            paired = listOf(studio, workshop, attic, server, laptop),
+            links = mapOf(
+                studio.instanceId.value to CompanionLinkInfo(
+                    state = CompanionLinkState.CONNECTED,
+                    lastCheckedAtEpochMillis = justNow,
+                ),
+                workshop.instanceId.value to CompanionLinkInfo(
+                    state = CompanionLinkState.AUTH_LOST,
+                    detail = "Pairing expired or revoked (HTTP 401)",
+                    consecutiveFailures = 1,
+                    lastCheckedAtEpochMillis = justNow,
+                ),
+                attic.instanceId.value to CompanionLinkInfo(
+                    state = CompanionLinkState.RECONNECTING,
+                    consecutiveFailures = 2,
+                    lastCheckedAtEpochMillis = justNow,
+                ),
+                server.instanceId.value to CompanionLinkInfo(
+                    state = CompanionLinkState.UPDATE_REQUIRED,
+                    detail = "Desktop uses protocol 2.0; this app supports 1.2.0",
+                    lastCheckedAtEpochMillis = justNow,
+                ),
+                laptop.instanceId.value to CompanionLinkInfo(
+                    state = CompanionLinkState.ERROR,
+                    detail = "Connection timed out",
+                    lastCheckedAtEpochMillis = justNow,
+                ),
+            ),
+            activeId = studio.instanceId.value,
+            discovered = emptyList(),
+        )
+    }
+
+    /** An unchecked row (never probed this session) must not claim to be offline. */
+    @Test
+    fun companionHub_notCheckedYet() {
+        screen(
+            paired = listOf(attic),
+            links = emptyMap(),
+            discovered = emptyList(),
+        )
+    }
+
+    /** Discovery active with no results yet: calm progress plus manual fallback. */
+    @Test
+    fun companionHub_discovering() {
+        screen(
+            paired = emptyList(),
+            links = emptyMap(),
+            discoveryState = DiscoveryState.ACTIVE,
+            discovered = emptyList(),
+        )
+    }
+
+    /** Active, connected desktop detail: selected state, disabled Use for chat, node switch. */
+    @Test
+    fun desktopDetail_connected() {
+        screen(
+            paired = listOf(studio, workshop),
+            links = mapOf(
+                studio.instanceId.value to CompanionLinkInfo(
+                    state = CompanionLinkState.CONNECTED,
+                    lastCheckedAtEpochMillis = justNow,
+                ),
+            ),
+            activeId = studio.instanceId.value,
+            detail = studio,
+            nodeOfferSupported = true,
+        )
+    }
+
+    /** Light theme contrast check for the mixed hub chips and error summary. */
+    @Test
+    fun companionHub_mixedLinksLight() {
+        screen(
+            paired = listOf(studio, workshop, attic),
+            links = mapOf(
+                studio.instanceId.value to CompanionLinkInfo(
+                    state = CompanionLinkState.CONNECTED,
+                    lastCheckedAtEpochMillis = justNow,
+                ),
+                workshop.instanceId.value to CompanionLinkInfo(
+                    state = CompanionLinkState.AUTH_LOST,
+                    detail = "Pairing expired or revoked (HTTP 401)",
+                    consecutiveFailures = 1,
+                    lastCheckedAtEpochMillis = justNow,
+                ),
+                attic.instanceId.value to CompanionLinkInfo(
+                    state = CompanionLinkState.RECONNECTING,
+                    consecutiveFailures = 2,
+                    lastCheckedAtEpochMillis = justNow,
+                ),
+            ),
+            activeId = workshop.instanceId.value,
+            darkTheme = false,
         )
     }
 }

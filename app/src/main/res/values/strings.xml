@@ -160,6 +160,9 @@
     <string name="chidori_link_connected_version">Connected · v%1$s</string>
     <string name="chidori_link_reconnecting_attempt">Reconnecting (%1$d)…</string>
     <string name="chidori_link_chip_description">%1$s: %2$s</string>
+    <string name="chidori_link_not_checked_description">%1$s: link hasn\'t been checked in this session yet</string>
+    <string name="chidori_link_detail_description">%1$s. %2$s</string>
+    <string name="chidori_active_desktop_selected">%1$s is the active desktop</string>
     <!-- Hub metadata (M3): relative ages come from the buckets in CompanionHubState.kt. -->
     <string name="chidori_age_just_now">just now</string>
     <plurals name="chidori_age_minutes">
@@ -177,7 +180,14 @@
     <string name="chidori_meta_protocol">Protocol %1$s</string>
     <string name="chidori_meta_seen">Seen %1$s</string>
     <string name="chidori_meta_connected">Connected %1$s</string>
-    <string name="chidori_no_desktops_paired">No desktops paired yet. Pair one below, or enter its address.</string>
+    <string name="chidori_no_desktops_paired_title">No desktops paired yet</string>
+    <string name="chidori_no_desktops_paired">Pair a desktop from Nearby, or enter its LAN address below.</string>
+    <string name="chidori_discovery_failed_title">Discovery unavailable</string>
+    <string name="chidori_discovery_hint">Nothing found yet — you can always enter your desktop\'s address manually below.</string>
+    <plurals name="chidori_desktops_count">
+        <item quantity="one">%1$d desktop</item>
+        <item quantity="other">%1$d desktops</item>
+    </plurals>
     <plurals name="chidori_desktops_online">
         <item quantity="one">%1$d of %2$d desktop online</item>
         <item quantity="other">%1$d of %2$d desktops online</item>
@@ -188,6 +198,14 @@
     </plurals>
     <string name="chidori_desktops_update_required">%1$d update required</string>
     <string name="chidori_desktops_reconnecting">%1$d reconnecting</string>
+    <plurals name="chidori_desktops_problem">
+        <item quantity="one">%1$d connection problem</item>
+        <item quantity="other">%1$d connection problems</item>
+    </plurals>
+    <plurals name="chidori_desktops_unchecked">
+        <item quantity="one">%1$d not checked yet</item>
+        <item quantity="other">%1$d not checked yet</item>
+    </plurals>
     <string name="chidori_select_active_desktop">Make %1$s the active desktop</string>
     <string name="chidori_detail_protocol_compatible">Protocol %1$s · compatible</string>
     <string name="chidori_detail_protocol_current">Protocol %1$s · this app\'s version</string>
