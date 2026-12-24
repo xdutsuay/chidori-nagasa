@@ -6,9 +6,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.xdutsuay.chidori.App
 import com.xdutsuay.chidori.R
-import com.xdutsuay.chidori.coordinator.ReconnectBackoff
 import com.xdutsuay.chidori.coordinator.discovery.DiscoveryState
-import com.xdutsuay.chidori.coordinator.model.AgentRunState
 import com.xdutsuay.chidori.coordinator.model.AgentRunDetail
 import com.xdutsuay.chidori.coordinator.model.AgentRunSummary
 import com.xdutsuay.chidori.coordinator.model.ApplyEditsRequest
@@ -23,7 +21,6 @@ import com.xdutsuay.chidori.coordinator.model.resolveActiveDesktop
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouBadgeStore
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouNotification
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouPendingHold
-import com.xdutsuay.chidori.coordinator.notifications.dispatchNeedsYou
 import com.xdutsuay.chidori.coordinator.node.NodeInferenceHub
 import com.xdutsuay.chidori.coordinator.transport.isAuthLost
 import kotlinx.coroutines.Job
@@ -60,6 +57,8 @@ class ChidoriViewModel(
 ) : AndroidViewModel(app) {
 
     private val coordinatorRepository = (app as App).coordinatorRepository
+    private val companionSessions = (app as App).companionSessions
+    private val companionDriver = (app as App).companionDriver
 
     private val _discoveredInstances = MutableStateFlow<List<DiscoveredInstance>>(emptyList())
     val discoveredInstances: StateFlow<List<DiscoveredInstance>> = _discoveredInstances.asStateFlow()
@@ -101,8 +100,7 @@ class ChidoriViewModel(
     // Per-instance reachability, probed with GET /version while the Companion
     // screen is visible (and mirrored from the monitor poll while it is open).
     // UI-level only; nothing here is sent to the desktop.
-    private val _linkStates = MutableStateFlow<Map<String, CompanionLinkInfo>>(emptyMap())
-    val linkStates: StateFlow<Map<String, CompanionLinkInfo>> = _linkStates.asStateFlow()
+    val linkStates: StateFlow<Map<String, CompanionLinkInfo>> = companionSessions.linkStates
 
     private val _discoveryState = MutableStateFlow(DiscoveryState.IDLE)
     val discoveryState: StateFlow<DiscoveryState> = _discoveryState.asStateFlow()
@@ -157,8 +155,6 @@ class ChidoriViewModel(
     // paths, and so the monitor renders in place inside the Chidori screen
     // without a second nav destination. Read-only per protocol §2.4's v1
     // scope.
-
-    private val companionSessions = (app as App).companionSessions
 
     private val visibleMonitor: StateFlow<MonitorSession?> = combine(
         companionSessions.sessions,
@@ -229,20 +225,18 @@ class ChidoriViewModel(
         startLinkProbeLoop()
     }
 
+    /** Leases acquired by *this* ViewModel (scoped release on onCleared). */
+    private val heldMonitorLeases = mutableSetOf<String>()
+
     override fun onCleared() {
         super.onCleared()
         coordinatorRepository.stopDiscovery()
-        // The surface is gone for good (not a rotation): drop its leases so
-        // the process-wide sessions stop polling. State stays for a re-open,
-        // and a session another surface still holds keeps running.
-        companionSessions.sessions.value.forEach { session ->
-            val lastLease = if (companionSessions.isHeld(session.instanceId)) {
-                companionSessions.release(session.instanceId)
-            } else {
-                false
-            }
-            if (lastLease) session.stopJobs()
-        }
+        // The surface is gone for good (not a rotation): drop only this
+        // ViewModel's leases. Process-wide sessions, their cursors, backoff and
+        // the driver's polling stay alive for any other surface holding them,
+        // and for a later re-open.
+        heldMonitorLeases.toList().forEach { companionSessions.release(it) }
+        heldMonitorLeases.clear()
     }
 
     fun onManualHostChanged(value: String) {
@@ -432,7 +426,7 @@ class ChidoriViewModel(
         val id = instanceId.value
         closeMonitorSession(instanceId)
         if (_desktopDetail.value?.instanceId == instanceId) _desktopDetail.value = null
-        _linkStates.value = _linkStates.value - id
+        companionSessions.removeLink(id)
         val chat = chatSessions.remove(id)
         if (chat != null) {
             if (chat === activeChat) setActiveChat(null)
@@ -503,15 +497,10 @@ class ChidoriViewModel(
         probeWake.trySend(Unit)
         coordinatorRepository.startDiscovery()
         if (linksVisible) startLinkProbeLoop()
-        // Every open monitor session resumes with a fresh attempt budget:
-        // whatever failed while we were away gets one immediate retry, not
-        // the backoff delay it had reached. Sessions stay independent.
-        companionSessions.sessions.value.forEach { session ->
-            session.resetFailures()
-            session.requestWake()
-            startMonitorLoop(session)
-            startNeedsYouLoop(session)
-        }
+        // The process-wide driver resumes held sessions on App's foreground
+        // transition (resetting their failure budget and waking their loops);
+        // wake once more for surfaces resumed inside this ViewModel.
+        companionDriver.wakeAll()
         // Chat is its own per-desktop surface (M4): resync the visible session
         // even when no monitor is open.
         activeChat?.let { session ->
@@ -528,9 +517,10 @@ class ChidoriViewModel(
         probeScheduler.onBackground()
         stopLinkProbeLoop()
         coordinatorRepository.stopDiscovery()
-        // Pause every session; their state (runs, cursor, backoff) stays for
-        // an instant resync on return.
-        companionSessions.sessions.value.forEach { it.stopJobs() }
+        // Monitor/needs-you loops are driven process-wide and gated by
+        // App.isAppInForeground / surface leases, so a screen pause (e.g.
+        // rotation) does not stop or restart them. Their state stays for an
+        // instant resync on return.
         // Keep the conversation, draft and backoff; only the socket stops.
         activeChat?.let { session ->
             session.stopStreams()
@@ -550,9 +540,7 @@ class ChidoriViewModel(
         // /version is reachable.
         val probeable = _pairedInstances.value.filter { it.probeable() }
         val known = probeable.mapTo(mutableSetOf()) { it.instanceId.value }
-        if (_linkStates.value.keys.any { it !in known }) {
-            _linkStates.value = _linkStates.value.filterKeys { it in known }
-        }
+        companionSessions.pruneLinks(known)
         if (probeable.isEmpty()) return
         // Monitor sessions poll their own desktop; don't double-probe them.
         val monitored = companionSessions.sessions.value.mapTo(mutableSetOf()) { it.instanceId }
@@ -567,7 +555,7 @@ class ChidoriViewModel(
     }
 
     private fun PairedInstance.toProbeCandidate(): ProbeCandidate {
-        val link = _linkStates.value[instanceId.value]
+        val link = companionSessions.linkStates.value[instanceId.value]
         return ProbeCandidate(
             instanceId = instanceId.value,
             active = activeDesktop.value?.instanceId == instanceId,
@@ -603,7 +591,7 @@ class ChidoriViewModel(
 
     private suspend fun probeLink(instance: PairedInstance, candidate: ProbeCandidate) {
         val id = instance.instanceId.value
-        val previous = _linkStates.value[id]
+        val previous = companionSessions.linkStates.value[id]
         val result = runCatching { coordinatorRepository.probeInstance(instance.instanceId) }
         val now = System.currentTimeMillis()
         val next = result.fold(
@@ -629,7 +617,7 @@ class ChidoriViewModel(
                 )
             },
         )
-        _linkStates.value = _linkStates.value + (id to next)
+        companionSessions.setLink(id, next)
         probeScheduler.onProbeResult(now, candidate, next)
         if (next.state == CompanionLinkState.AUTH_LOST) {
             markAuthLost(instance.instanceId, next.detail)
@@ -640,7 +628,7 @@ class ChidoriViewModel(
     fun reconnectLink(instance: PairedInstance) {
         if (!instance.probeable()) return
         val id = instance.instanceId.value
-        _linkStates.value = _linkStates.value - id
+        companionSessions.removeLink(id)
         probeScheduler.retryNow(id)
         probeWake.trySend(Unit)
         if (probeJob?.isActive != true) {
@@ -702,8 +690,7 @@ class ChidoriViewModel(
     }
 
     private fun updateMonitoredLink(instanceId: InstanceId, transform: (CompanionLinkInfo?) -> CompanionLinkInfo) {
-        val id = instanceId.value
-        _linkStates.value = _linkStates.value + (id to transform(_linkStates.value[id]))
+        companionSessions.updateLink(instanceId.value, transform)
     }
 
     /**
@@ -713,23 +700,8 @@ class ChidoriViewModel(
      * Re-pair after a restart. Token storage is untouched.
      */
     private fun markAuthLost(instanceId: InstanceId, detail: String? = null) {
-        val message = detail?.takeIf { it.isNotBlank() } ?: AUTH_LOST_DETAIL
-        updateMonitoredLink(instanceId) { previous ->
-            linkAfterProbeFailure(
-                previous,
-                message,
-                System.currentTimeMillis(),
-                authLost = true,
-            )
-        }
-        // Scoped to this desktop's session: another open monitor keeps its
-        // own status, stale flag and reconnect budget.
-        companionSessions.sessionFor(instanceId.value)?.let { session ->
-            session.authLost.value = true
-            session.stale.value = true
-            session.status.value = CoordinatorStatus.DISCONNECTED
-            session.statusMessage.value = message
-        }
+        // Process-wide link/session/record update: survives ViewModel recreation.
+        viewModelScope.launch { companionDriver.markAuthLost(instanceId, detail) }
         activeChat?.takeIf { it.instanceId == instanceId.value }?.let { session ->
             updateChat(session) {
                 it.copy(
@@ -737,11 +709,6 @@ class ChidoriViewModel(
                     connectionState = CoordinatorConnectionState.AUTH_LOST,
                 )
             }
-        }
-        val record = _pairedInstances.value.firstOrNull { it.instanceId == instanceId } ?: return
-        if (record.pairingState == PairingState.REQUIRES_REPAIR) return
-        viewModelScope.launch {
-            coordinatorRepository.pairingManager.markRequiresRepair(instanceId)
         }
     }
 
@@ -865,12 +832,12 @@ class ChidoriViewModel(
         if (markUsed) markDesktopUsed(instance.instanceId)
         if (!companionSessions.isHeld(session.instanceId)) {
             companionSessions.acquire(session.instanceId)
+            heldMonitorLeases.add(session.instanceId)
         }
-        // Visibility decides the cadence: wake every session so a demoted one
-        // slows to 15 s and the newly visible one speeds up to 3 s.
-        companionSessions.sessions.value.forEach { it.requestWake() }
-        startMonitorLoop(session)
-        startNeedsYouLoop(session)
+        // The process-wide driver starts/owns this session's monitor and
+        // needs-you loops from its lease; waking all sessions makes the newly
+        // visible one speed up to 3 s and demoted ones slow to 15 s.
+        companionDriver.wakeAll()
         // S4: negotiate the protocol version on connect so "update required"
         // (protocol §2.3) and auth-lost can actually surface.
         viewModelScope.launch { negotiateConnection(instance.instanceId) }
@@ -880,198 +847,7 @@ class ChidoriViewModel(
     fun selectMonitorSession(instanceId: String) {
         if (!companionSessions.select(instanceId)) return
         savedStateHandle[KEY_MONITORED_INSTANCE_ID] = instanceId
-        companionSessions.sessions.value.forEach { it.requestWake() }
-    }
-
-    /**
-     * Poll loop for one session with that session's own exponential backoff +
-     * jitter ([ReconnectBackoff]): a success returns to its cadence (3 s
-     * visible / 15 s hidden), a network failure backs off, and a 401/403 parks
-     * the loop until the user chooses Retry now or Re-pair. Every field
-     * touched here belongs to [session], never to another desktop.
-     */
-    private fun startMonitorLoop(session: MonitorSession) {
-        if (!foreground || !companionSessions.isHeld(session.instanceId)) return
-        if (session.monitorJob?.isActive == true) return
-        session.drainWake()
-        session.monitorJob = viewModelScope.launch {
-            while (isActive && foreground && companionSessions.isHeld(session.instanceId)) {
-                when (pollMonitorOnce(session)) {
-                    MonitorPollOutcome.SUCCESS -> {
-                        session.backoff.reset()
-                        awaitSessionDelay(
-                            session,
-                            companionSessions.pollIntervalMillis(session.instanceId),
-                        )
-                    }
-                    MonitorPollOutcome.RETRYABLE_FAILURE -> {
-                        awaitSessionDelay(session, session.backoff.nextDelayMillis())
-                    }
-                    MonitorPollOutcome.AUTH_LOST -> {
-                        // Parked: "Retry now" and "Re-pair" both wake this.
-                        session.wake.receive()
-                        session.backoff.reset()
-                    }
-                }
-            }
-        }
-    }
-
-    private suspend fun awaitSessionDelay(session: MonitorSession, millis: Long) {
-        if (millis <= 0L) return
-        withTimeoutOrNull(millis) { session.wake.receive() }
-    }
-
-    private suspend fun pollMonitorOnce(session: MonitorSession): MonitorPollOutcome {
-        val instanceId = session.instance.instanceId
-        val statusResult = runCatching { coordinatorRepository.getStatus(instanceId) }
-        val runsResult = runCatching { coordinatorRepository.listRuns(instanceId) }
-        val outcome = monitorPollOutcome(statusResult, runsResult)
-        if (outcome == MonitorPollOutcome.AUTH_LOST) {
-            // Auth loss wins over a partial success: one 401 means the token
-            // is gone for every endpoint.
-            session.recordFailure()
-            markAuthLost(instanceId, formatPollErrors(statusResult, runsResult))
-            return outcome
-        }
-        when (
-            val evaluation = evaluateMonitorPoll(
-                session.consecutiveFailures,
-                statusResult,
-                runsResult,
-                POLL_FAILURES_BEFORE_DISCONNECT,
-            )
-        ) {
-            is MonitorPollEvaluation.Unreachable -> {
-                session.recordFailure()
-                session.connectedRecorded = false
-                // Keep the last known runs visible but clearly marked stale.
-                session.stale.value = true
-                if (evaluation.disconnected) {
-                    session.status.value = CoordinatorStatus.DISCONNECTED
-                }
-                session.statusMessage.value = evaluation.message
-                updateMonitoredLink(instanceId) { previous ->
-                    linkAfterProbeFailure(
-                        previous,
-                        evaluation.message,
-                        System.currentTimeMillis(),
-                        errorAfter = POLL_FAILURES_BEFORE_DISCONNECT,
-                    )
-                }
-                return outcome
-            }
-            is MonitorPollEvaluation.Connected -> {
-                session.recordSuccess()
-                session.stale.value = false
-                session.authLost.value = false
-                updateMonitoredLink(instanceId) { linkAfterProbeSuccess(System.currentTimeMillis()) }
-                if (!session.connectedRecorded) {
-                    // Durable "last connected", once per connection episode.
-                    session.connectedRecorded = true
-                    runCatching { coordinatorRepository.recordDesktopConnected(instanceId) }
-                }
-                evaluation.status?.let { info ->
-                    session.status.value = info.status
-                    session.statusMessage.value = evaluation.warningMessage ?: info.errorMessage
-                }
-                evaluation.runs?.let { runs ->
-                    session.runs.value = runs
-                    NeedsYouBadgeStore.setCount(
-                        instanceId.value,
-                        runs.count { it.state == AgentRunState.NEEDS_YOU },
-                    )
-                    val fromList = runningStepsFromRuns(runs)
-                    session.runningSteps.value = fromList
-                    refreshRunningSteps(session, runs.filter { it.currentStep.isNullOrBlank() })
-                }
-            }
-        }
-        session.lastUpdated.value = System.currentTimeMillis()
-        val openId = session.detailRunId
-        if (openId != null) {
-            runCatching {
-                coordinatorRepository.getRunDetail(instanceId, openId)
-            }.onSuccess { detail ->
-                session.runDetail.value = detail
-                if (detail.summary.state == AgentRunState.RUNNING) {
-                    detail.currentStep?.takeIf { it.isNotBlank() }?.let { step ->
-                        session.runningSteps.value = session.runningSteps.value + (openId to step)
-                    }
-                }
-            }.onFailure { e ->
-                session.statusMessage.value = describePollThrowable(e)
-            }
-        }
-        return outcome
-    }
-
-    private suspend fun refreshRunningSteps(session: MonitorSession, runs: List<AgentRunSummary>) {
-        val running = runs.filter { it.state == AgentRunState.RUNNING }.take(MAX_RUNNING_STEP_FETCHES)
-        if (running.isEmpty()) return
-        val steps = session.runningSteps.value.toMutableMap()
-        for (run in running) {
-            runCatching {
-                coordinatorRepository.getRunDetail(session.instance.instanceId, run.runId)
-            }.onSuccess { detail ->
-                val step = detail.currentStep?.takeIf { it.isNotBlank() } ?: return@onSuccess
-                steps[run.runId] = step
-            }.onFailure { e ->
-                session.statusMessage.value = describePollThrowable(e)
-            }
-        }
-        session.runningSteps.value = steps
-    }
-
-    /**
-     * Per-session needs_you long-poll (KMA-288, plan §4.2 rule 9): one per
-     * held monitor session (cap 3), each advancing its own cursor, so one
-     * desktop's events can neither be dropped by nor advance another's.
-     * `since = page.cursor` after every response (an empty page keeps the
-     * cursor, so blind assignment is correct). wait_ms stays well inside the
-     * desktop's 30 s clamp, and the API derives a per-call read timeout above
-     * wait_ms (KMA-288 contract item 4). Any failure backs off and retries;
-     * a 401/403 parks the session until Retry now / Re-pair.
-     */
-    private fun startNeedsYouLoop(session: MonitorSession) {
-        if (!foreground || !companionSessions.isHeld(session.instanceId)) return
-        if (session.notifyJob?.isActive == true) return
-        val instanceId = session.instance.instanceId
-        session.notifyJob = viewModelScope.launch {
-            while (isActive && foreground && companionSessions.isHeld(session.instanceId)) {
-                try {
-                    val page = coordinatorRepository.pollNotifications(
-                        instanceId,
-                        session.notifySince,
-                        NEEDS_YOU_WAIT_MS,
-                    )
-                    session.notifySince = page.cursor
-                    val displayName = desktopDisplayName(instanceId)
-                    val dispatched = dispatchNeedsYou(page.events, notifier = { runId, reason ->
-                        NeedsYouNotification.post(
-                            getApplication(),
-                            instanceId.value,
-                            displayName,
-                            runId,
-                            reason,
-                        )
-                    })
-                    if (dispatched > 0) {
-                        NeedsYouBadgeStore.bump(instanceId.value, dispatched)
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    if (failure.isAuthLost()) {
-                        // No point long-polling with a dead token; the monitor's
-                        // Retry now / Re-pair restarts this loop.
-                        markAuthLost(instanceId, describePollThrowable(failure))
-                        return@launch
-                    }
-                    delay(NEEDS_YOU_RETRY_DELAY_MS)
-                }
-            }
-        }
+        companionDriver.wakeAll()
     }
 
     /**
@@ -1088,7 +864,7 @@ class ChidoriViewModel(
     fun closeMonitorSession(instanceId: InstanceId) {
         val id = instanceId.value
         val session = companionSessions.close(id) ?: return
-        session.stopJobs()
+        heldMonitorLeases.remove(id)
         // Node offering is per desktop (M7): closing one monitor never
         // unregisters another desktop's node.
         clearNodeOffering(instanceId)
@@ -1135,9 +911,7 @@ class ChidoriViewModel(
         updateMonitoredLink(instanceId) { previous ->
             (previous ?: CompanionLinkInfo()).copy(state = CompanionLinkState.RECONNECTING)
         }
-        session.requestWake()
-        startMonitorLoop(session)
-        startNeedsYouLoop(session)
+        companionDriver.retry(instanceId.value)
         viewModelScope.launch { negotiateConnection(instanceId) }
     }
 
@@ -1338,7 +1112,7 @@ class ChidoriViewModel(
             runCatching { block(instanceId, runId) }
                 .onSuccess {
                     refreshRunDetail(session, runId)
-                    pollMonitorOnce(session)
+                    companionDriver.wake(session.instanceId)
                 }
                 .onFailure { e -> session.statusMessage.value = describePollThrowable(e) }
             _runControlInProgress.value = false
@@ -1548,22 +1322,8 @@ class ChidoriViewModel(
         }
     }
 
-    /** Name for notification content; falls back to the session's stored row. */
-    private fun desktopDisplayName(instanceId: InstanceId): String =
-        _pairedInstances.value.firstOrNull { it.instanceId == instanceId }?.displayName
-            ?: companionSessions.sessionFor(instanceId.value)?.instance?.displayName
-            ?: instanceId.value
-
     private companion object {
-        const val POLL_FAILURES_BEFORE_DISCONNECT = 2
-        const val MAX_RUNNING_STEP_FETCHES = 3
         const val KEY_MONITORED_INSTANCE_ID = "monitored-instance-id"
-
-        // KMA-288 long-poll wait: inside the desktop's 30 s clamp with head
-        // room for the round trip, so an idle desktop answers before the
-        // client's derived read timeout (wait_ms + margin) elapses.
-        const val NEEDS_YOU_WAIT_MS = 20_000L
-        const val NEEDS_YOU_RETRY_DELAY_MS = 5_000L
 
         // Companion link probing: one scheduler tick; the scheduler itself
         // enforces per-desktop cadence, backoff and the concurrency cap.
@@ -1571,9 +1331,5 @@ class ChidoriViewModel(
 
         // Visible "Connected" beat on the staged pairing sheet before it clears.
         const val CONNECTED_STAGE_VISIBLE_MILLIS = 1_200L
-
-        // 401/403 is not a network blip: say what the user has to do.
-        const val AUTH_LOST_DETAIL =
-            "Pairing expired or was revoked by the desktop. Re-pair to reconnect."
     }
 }

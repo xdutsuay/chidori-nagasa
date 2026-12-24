@@ -49,7 +49,7 @@ import kotlinx.coroutines.flow.map
  * `lclreason` instance before trusting it, per CHIDORI_PROTOCOL.md §3.1's
  * merge gates.
  */
-class CoordinatorRepository(context: Context) {
+class CoordinatorRepository(context: Context) : CoordinatorMonitorSource {
 
     private val appContext = context.applicationContext
 
@@ -88,7 +88,7 @@ class CoordinatorRepository(context: Context) {
 
     fun stopDiscovery() = discovery.stopDiscovery()
 
-    fun observePairedInstances(): Flow<List<PairedInstance>> = pairingManager.observePairedInstances()
+    override fun observePairedInstances(): Flow<List<PairedInstance>> = pairingManager.observePairedInstances()
 
     /**
      * The durable active desktop (M2): last used wins, never-used rows fall
@@ -104,8 +104,11 @@ class CoordinatorRepository(context: Context) {
         pairedInstanceStore.markSeen(instanceId, System.currentTimeMillis(), protocolVersion)
 
     /** Records a successful monitor/chat connection (durable lastConnected). */
-    suspend fun recordDesktopConnected(instanceId: InstanceId, protocolVersion: String? = null) =
+    override suspend fun recordDesktopConnected(instanceId: InstanceId, protocolVersion: String?) =
         pairedInstanceStore.markConnected(instanceId, System.currentTimeMillis(), protocolVersion)
+
+    override suspend fun markDesktopRequiresRepair(instanceId: InstanceId) =
+        pairingManager.markRequiresRepair(instanceId)
 
     /** Makes [instanceId] the active desktop by stamping lastUsedAt. */
     suspend fun markDesktopUsed(instanceId: InstanceId) =
@@ -151,16 +154,16 @@ class CoordinatorRepository(context: Context) {
     // status/runs in WIRE_CONTRACT.md's v1 draft; only remote chat uses a
     // live socket, and that's still Phase 3). Exposed here, not from
     // `transport` directly, per protocol §3.4.
-    suspend fun getStatus(instanceId: InstanceId): CoordinatorStatusInfo = api.getStatus(instanceId)
+    override suspend fun getStatus(instanceId: InstanceId): CoordinatorStatusInfo = api.getStatus(instanceId)
 
-    suspend fun listRuns(instanceId: InstanceId): List<AgentRunSummary> = api.listRuns(instanceId)
+    override suspend fun listRuns(instanceId: InstanceId): List<AgentRunSummary> = api.listRuns(instanceId)
 
     /** Companion long-poll for run-state events (KMA-288). Plain suspend
      * pass-through to CoordinatorApi, like the monitor calls above. */
-    suspend fun pollNotifications(instanceId: InstanceId, since: Long, waitMs: Long): NotificationsPage =
+    override suspend fun pollNotifications(instanceId: InstanceId, since: Long, waitMs: Long): NotificationsPage =
         api.pollNotifications(instanceId, since, waitMs)
 
-    suspend fun getRunDetail(instanceId: InstanceId, runId: String): AgentRunDetail =
+    override suspend fun getRunDetail(instanceId: InstanceId, runId: String): AgentRunDetail =
         api.getRunDetail(instanceId, runId)
 
     suspend fun cancelRun(instanceId: InstanceId, runId: String) =

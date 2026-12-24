@@ -10,6 +10,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 /** At most this many desktops are monitored at once (plan §2.5). */
 internal const val MAX_MONITOR_SESSIONS = 3
@@ -134,8 +135,31 @@ internal class CompanionSessions(
     private val _visibleSessionId = MutableStateFlow<String?>(null)
     val visibleSessionId: StateFlow<String?> = _visibleSessionId.asStateFlow()
 
+    /** Process-wide link chips (plan §3.3): survive rotation/recreation with the sessions. */
+    private val _linkStates = MutableStateFlow<Map<String, CompanionLinkInfo>>(emptyMap())
+    val linkStates: StateFlow<Map<String, CompanionLinkInfo>> = _linkStates.asStateFlow()
+
     /** instance id -> number of surfaces currently holding it. */
-    private val leases = mutableMapOf<String, Int>()
+    private val _leases = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val leaseCounts: StateFlow<Map<String, Int>> = _leases.asStateFlow()
+
+    fun updateLink(instanceId: String, transform: (CompanionLinkInfo?) -> CompanionLinkInfo) {
+        _linkStates.value = _linkStates.value + (instanceId to transform(_linkStates.value[instanceId]))
+    }
+
+    fun setLink(instanceId: String, info: CompanionLinkInfo) {
+        _linkStates.value = _linkStates.value + (instanceId to info)
+    }
+
+    fun removeLink(instanceId: String) {
+        if (_linkStates.value.containsKey(instanceId)) {
+            _linkStates.value = _linkStates.value - instanceId
+        }
+    }
+
+    fun pruneLinks(known: Set<String>) {
+        _linkStates.update { it.filterKeys(known::contains) }
+    }
 
     fun sessionFor(instanceId: String): MonitorSession? =
         _sessions.value.firstOrNull { it.instanceId == instanceId }
@@ -174,22 +198,22 @@ internal class CompanionSessions(
     /** Claims one surface lease. False when the session isn't open. */
     fun acquire(instanceId: String): Boolean {
         if (sessionFor(instanceId) == null) return false
-        leases[instanceId] = (leases[instanceId] ?: 0) + 1
+        _leases.update { it + (instanceId to ((it[instanceId] ?: 0) + 1)) }
         return true
     }
 
     /** Drops one surface lease; true when that was the last one. */
     fun release(instanceId: String): Boolean {
-        val count = leases[instanceId] ?: return false
+        val count = _leases.value[instanceId] ?: return false
         if (count <= 1) {
-            leases.remove(instanceId)
+            _leases.update { it - instanceId }
             return true
         }
-        leases[instanceId] = count - 1
+        _leases.update { it + (instanceId to (count - 1)) }
         return false
     }
 
-    fun isHeld(instanceId: String): Boolean = (leases[instanceId] ?: 0) > 0
+    fun isHeld(instanceId: String): Boolean = (_leases.value[instanceId] ?: 0) > 0
 
     /**
      * Closes one desktop's session (scoped: no other session is touched) and
@@ -197,7 +221,8 @@ internal class CompanionSessions(
      */
     fun close(instanceId: String): MonitorSession? {
         val session = sessionFor(instanceId) ?: return null
-        leases.remove(instanceId)
+        session.stopJobs()
+        _leases.update { it - instanceId }
         val remaining = _sessions.value.filterNot { it.instanceId == instanceId }
         _sessions.value = remaining
         if (_visibleSessionId.value == instanceId) {
@@ -234,7 +259,6 @@ internal class CompanionSessions(
         val kept = _sessions.value.mapNotNull { session ->
             val updated = byId[session.instanceId]
             if (updated == null) {
-                leases.remove(session.instanceId)
                 session.stopJobs()
                 changed = true
                 null
@@ -243,6 +267,8 @@ internal class CompanionSessions(
                 session
             }
         }
+        _leases.update { it.filterKeys(byId::containsKey) }
+        pruneLinks(byId.keys)
         if (!changed) return
         _sessions.value = kept
         if (_visibleSessionId.value != null &&
@@ -256,6 +282,7 @@ internal class CompanionSessions(
         _sessions.value.forEach { it.stopJobs() }
         _sessions.value = emptyList()
         _visibleSessionId.value = null
-        leases.clear()
+        _leases.value = emptyMap()
+        _linkStates.value = emptyMap()
     }
 }

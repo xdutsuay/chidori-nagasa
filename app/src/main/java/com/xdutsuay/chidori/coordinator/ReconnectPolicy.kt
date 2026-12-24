@@ -8,9 +8,10 @@ import kotlin.random.Random
  * (monitor polling and the remote chat socket).
  *
  * Foreground-only by design (plan §7 decision 7): nothing here schedules
- * background work. The loops live in [ChidoriViewModel] and stop when the
- * surface leaves the foreground; they restart from attempt 0 on return so a
- * network that came back while the app was away is retried immediately.
+ * background work. The loops live in the process-owned `CompanionMonitorDriver`
+ * and stop when the app leaves the foreground; they restart from attempt 0 on
+ * return so a network that came back while the app was away is retried
+ * immediately.
  */
 data class ReconnectPolicy(
     val baseDelayMillis: Long = 1_000L,

@@ -54,6 +54,10 @@ data class CompanionLinkInfo(
 /** Probe failures in a row before the link is shown as ERROR, not RECONNECTING. */
 internal const val LINK_ERROR_AFTER_FAILURES = 3
 
+/** 401/403 is not a network blip: say what the user has to do. */
+internal const val AUTH_LOST_DETAIL =
+    "Pairing expired or was revoked by the desktop. Re-pair to reconnect."
+
 internal fun linkAfterProbeSuccess(now: Long): CompanionLinkInfo =
     CompanionLinkInfo(
         state = CompanionLinkState.CONNECTED,

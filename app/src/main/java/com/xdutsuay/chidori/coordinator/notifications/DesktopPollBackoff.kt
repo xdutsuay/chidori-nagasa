@@ -38,6 +38,11 @@ internal class DesktopPollBackoff(
         return maxOf(pollMs, backoffDelayMillis(attempt, policy, jitter()))
     }
 
+    /** Forgets one desktop's failure streak (ownership hand-off / resync). */
+    fun reset(instanceId: String) {
+        attempts -= instanceId
+    }
+
     fun retainOnly(instanceIds: Set<String>) {
         attempts.keys.retainAll(instanceIds)
     }
