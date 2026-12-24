@@ -149,6 +149,17 @@
             android:name="com.xdutsuay.chidori.computer.api.ApiApprovalReceiver"
             android:exported="false" />
 
+        <!-- F2: "Copy run ID" quick action on needs-you and run-result notifications.
+             Only reached via the app's own immutable PendingIntent; exported=false
+             and no permission needed. -->
+        <receiver
+            android:name="com.xdutsuay.chidori.coordinator.notifications.NeedsYouNotificationActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.xdutsuay.chidori.nagasa.action.COPY_NEEDS_YOU_RUN_ID" />
+            </intent-filter>
+        </receiver>
+
         <!-- Phone home-screen widget: needs-you count + quick open to the
              Needs-you inbox (COMPANION-FEATURE-GAPS.md §4 P2-2). Exported so the
              home-screen appwidget host can send APPWIDGET_UPDATE. -->

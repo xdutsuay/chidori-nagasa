@@ -1,17 +1,15 @@
 package com.xdutsuay.chidori.coordinator.notifications
 
 import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import com.xdutsuay.chidori.MainActivity
 import com.xdutsuay.chidori.R
 
 /**
@@ -21,6 +19,9 @@ import com.xdutsuay.chidori.R
  *
  * The content Intent carries [ACTION_OPEN_NEEDS_YOU] plus instance/run ids so
  * a tap opens the monitor run detail (daily-use deep link), not bare home.
+ * Both needs_you and opt-in completed/failed alerts carry two quick actions
+ * (F2): "Open run" (same deep link, distinct request code) and "Copy run ID"
+ * (non-exported receiver → clipboard + dismiss). No blind gate Approve/Reject.
  *
  * Multi-desktop (M5): one channel stays, but identity is composite
  * ([needsYouNotificationIdentity]) and each desktop gets its own group, so
@@ -34,18 +35,66 @@ internal object NeedsYouNotification {
     /** Per-desktop group prefix: one desktop's alerts stack together. */
     const val GROUP_PREFIX = "needs_you:"
 
-    fun ensureChannel(context: Context) {
+    /**
+     * All user-facing text; [Texts.from] reads string resources, while build
+     * functions accept fake texts so Robolectric tests (no app resources) can
+     * still verify channel/action plumbing.
+     */
+    data class Texts(
+        val channelName: String,
+        val channelDescription: String,
+        val needsYouTitle: (displayName: String) -> String,
+        val needsYouText: (runId: String, reason: String) -> String,
+        val defaultReason: String,
+        val runResultTitle: (kind: RunResultKind, displayName: String) -> String,
+        val openRun: String,
+        val copyRunId: String,
+    ) {
+        companion object {
+            fun from(context: Context) = Texts(
+                channelName = context.getString(R.string.needs_you_notification_channel_name),
+                channelDescription = context.getString(
+                    R.string.needs_you_notification_channel_description,
+                ),
+                needsYouTitle = { context.getString(R.string.needs_you_notification_title, it) },
+                needsYouText = { runId, reason ->
+                    context.getString(R.string.needs_you_notification_text, runId, reason)
+                },
+                defaultReason = context.getString(R.string.needs_you_notification_default_text),
+                runResultTitle = { kind, displayName ->
+                    val titleRes = when (kind) {
+                        RunResultKind.COMPLETED -> R.string.companion_run_result_completed_title
+                        RunResultKind.FAILED -> R.string.companion_run_result_failed_title
+                    }
+                    context.getString(titleRes, displayName)
+                },
+                openRun = context.getString(R.string.needs_you_notification_action_open_run),
+                copyRunId = context.getString(R.string.needs_you_notification_action_copy_run_id),
+            )
+        }
+    }
+
+    fun ensureChannel(context: Context, texts: Texts = Texts.from(context)) {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         if (nm.getNotificationChannel(CHANNEL_ID) != null) return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            context.getString(R.string.needs_you_notification_channel_name),
+            texts.channelName,
             NotificationManager.IMPORTANCE_DEFAULT,
         ).apply {
-            description = context.getString(R.string.needs_you_notification_channel_description)
+            description = texts.channelDescription
             setShowBadge(false)
         }
         nm.createNotificationChannel(channel)
+    }
+
+    private fun canPost(context: Context): Boolean {
+        // Android 13+ gates notify() behind the runtime POST_NOTIFICATIONS
+        // permission; skip rather than crash when the user hasn't granted it
+        // (the monitor screen still shows the run's NEEDS_YOU state).
+        return Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
     }
 
     fun post(
@@ -55,45 +104,41 @@ internal object NeedsYouNotification {
         runId: String,
         reason: String,
     ) {
-        // Android 13+ gates notify() behind the runtime POST_NOTIFICATIONS
-        // permission; skip rather than crash when the user hasn't granted it
-        // (the monitor screen still shows the run's NEEDS_YOU state).
-        if (
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            return
-        }
-        ensureChannel(context)
+        if (!canPost(context)) return
+        val texts = Texts.from(context)
+        ensureChannel(context, texts)
         val identity = needsYouNotificationIdentity(instanceId, runId)
-        val launch = Intent(context, MainActivity::class.java).apply {
-            action = ACTION_OPEN_NEEDS_YOU
-            putExtra(EXTRA_NEEDS_YOU_INSTANCE_ID, instanceId)
-            putExtra(EXTRA_NEEDS_YOU_RUN_ID, runId)
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pi = PendingIntent.getActivity(
-            context, identity.requestCode, launch,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        NotificationManagerCompat.from(context).notify(
+            identity.notificationId,
+            build(context, instanceId, displayName, runId, reason, texts),
         )
-        val text = reason.ifBlank { context.getString(R.string.needs_you_notification_default_text) }
-        val title = context.getString(R.string.needs_you_notification_title, displayName)
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+    }
+
+    fun build(
+        context: Context,
+        instanceId: String,
+        displayName: String,
+        runId: String,
+        reason: String,
+        texts: Texts = Texts.from(context),
+    ): Notification {
+        val identity = needsYouNotificationIdentity(instanceId, runId)
+        val text = reason.ifBlank { texts.defaultReason }
+        val body = texts.needsYouText(runId, text)
+        return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setContentTitle(title)
-            .setContentText(context.getString(R.string.needs_you_notification_text, runId, text))
-            .setStyle(
-                NotificationCompat.BigTextStyle()
-                    .bigText(context.getString(R.string.needs_you_notification_text, runId, text)),
-            )
+            .setContentTitle(texts.needsYouTitle(displayName))
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setSubText(displayName)
             .setGroup(identity.groupKey)
-            .setContentIntent(pi)
+            .setContentIntent(
+                needsYouContentPendingIntent(context, identity, instanceId, runId),
+            )
+            .addQuickActions(context, identity, instanceId, runId, texts)
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .build()
-        NotificationManagerCompat.from(context).notify(identity.notificationId, notification)
     }
 
     /** Opt-in alert for a completed/failed run; distinct id so it never clobbers a needs_you alert. */
@@ -103,43 +148,75 @@ internal object NeedsYouNotification {
         displayName: String,
         event: RunResultEvent,
     ) {
-        if (
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            return
-        }
-        ensureChannel(context)
+        if (!canPost(context)) return
+        val texts = Texts.from(context)
+        ensureChannel(context, texts)
         val identity = needsYouNotificationIdentity(instanceId, "${event.runId}:result")
-        val launch = Intent(context, MainActivity::class.java).apply {
-            action = ACTION_OPEN_NEEDS_YOU
-            putExtra(EXTRA_NEEDS_YOU_INSTANCE_ID, instanceId)
-            putExtra(EXTRA_NEEDS_YOU_RUN_ID, event.runId)
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-        val pi = PendingIntent.getActivity(
-            context, identity.requestCode, launch,
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        NotificationManagerCompat.from(context).notify(
+            identity.notificationId,
+            buildRunResult(context, instanceId, displayName, event, texts),
         )
-        val titleRes = when (event.kind) {
-            RunResultKind.COMPLETED -> R.string.companion_run_result_completed_title
-            RunResultKind.FAILED -> R.string.companion_run_result_failed_title
-        }
-        val title = context.getString(titleRes, displayName)
+    }
+
+    fun buildRunResult(
+        context: Context,
+        instanceId: String,
+        displayName: String,
+        event: RunResultEvent,
+        texts: Texts = Texts.from(context),
+    ): Notification {
+        // The ":result" suffix keeps this identity distinct from a needs_you
+        // alert for the same run, but the deep link still carries the raw runId.
+        val identity = needsYouNotificationIdentity(instanceId, "${event.runId}:result")
         val body = event.reason.ifBlank { event.runId }
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+        return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setContentTitle(title)
+            .setContentTitle(texts.runResultTitle(event.kind, displayName))
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setSubText(displayName)
             .setGroup(identity.groupKey)
-            .setContentIntent(pi)
+            .setContentIntent(
+                needsYouContentPendingIntent(context, identity, instanceId, event.runId),
+            )
+            .addQuickActions(context, identity, instanceId, event.runId, texts)
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .build()
-        NotificationManagerCompat.from(context).notify(identity.notificationId, notification)
+    }
+
+    private fun NotificationCompat.Builder.addQuickActions(
+        context: Context,
+        identity: NeedsYouNotificationIdentity,
+        instanceId: String,
+        runId: String,
+        texts: Texts,
+    ): NotificationCompat.Builder {
+        val openSpec = needsYouActionSpec(
+            NeedsYouQuickAction.OPEN_RUN,
+            identity,
+            instanceId,
+            runId,
+        )
+        val copySpec = needsYouActionSpec(
+            NeedsYouQuickAction.COPY_RUN_ID,
+            identity,
+            instanceId,
+            runId,
+        )
+        return addAction(
+            NotificationCompat.Action.Builder(
+                0,
+                texts.openRun,
+                needsYouOpenRunPendingIntent(context, openSpec),
+            ).build(),
+        ).addAction(
+            NotificationCompat.Action.Builder(
+                0,
+                texts.copyRunId,
+                needsYouCopyRunIdPendingIntent(context, copySpec),
+            ).build(),
+        )
     }
 
     /**
