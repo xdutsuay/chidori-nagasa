@@ -59,6 +59,9 @@ class ChidoriFragment : Fragment() {
                 val paired by viewModel.pairedInstances.collectAsStateWithLifecycle()
                 val manualHost by viewModel.manualHost.collectAsStateWithLifecycle()
                 val manualPort by viewModel.manualPort.collectAsStateWithLifecycle()
+                val pairingLinkInput by viewModel.pairingLinkInput.collectAsStateWithLifecycle()
+                val pairingLinkError by viewModel.pairingLinkError.collectAsStateWithLifecycle()
+                val pendingReplaceLinkName by viewModel.pendingReplaceLinkName.collectAsStateWithLifecycle()
                 val pairingInProgressFor by viewModel.pairingInProgressFor.collectAsStateWithLifecycle()
                 val pairingSheet by viewModel.pairingSheet.collectAsStateWithLifecycle()
                 val lastPairingError by viewModel.lastPairingError.collectAsStateWithLifecycle()
@@ -100,6 +103,9 @@ class ChidoriFragment : Fragment() {
                     unpairConfirmFor = unpairConfirmFor,
                     manualHost = manualHost,
                     manualPort = manualPort,
+                    pairingLinkInput = pairingLinkInput,
+                    pairingLinkError = pairingLinkError,
+                    pendingReplaceLinkName = pendingReplaceLinkName,
                     monitoredInstance = monitoredInstance,
                     monitorStatus = monitorStatus,
                     monitorStatusMessage = monitorStatusMessage,
@@ -116,6 +122,10 @@ class ChidoriFragment : Fragment() {
                     chatUi = chatUi,
                     onManualHostChanged = viewModel::onManualHostChanged,
                     onManualPortChanged = viewModel::onManualPortChanged,
+                    onPairingLinkInputChanged = viewModel::onPairingLinkInputChanged,
+                    onAcceptPairingLink = viewModel::acceptPairingLink,
+                    onConfirmReplaceLink = viewModel::confirmReplacePairingLink,
+                    onDismissReplaceLink = viewModel::dismissReplacePairingLink,
                     onBeginPairing = viewModel::beginPairing,
                     onBeginManualPairing = viewModel::beginManualPairing,
                     onConfirmPairingCode = viewModel::confirmPairingCode,

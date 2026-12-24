@@ -104,6 +104,9 @@ fun ChidoriScreen(
     unpairConfirmFor: InstanceId? = null,
     manualHost: String,
     manualPort: String,
+    pairingLinkInput: String = "",
+    pairingLinkError: String? = null,
+    pendingReplaceLinkName: String? = null,
     monitoredInstance: PairedInstance?,
     monitorStatus: CoordinatorStatus?,
     monitorStatusMessage: String? = null,
@@ -120,6 +123,10 @@ fun ChidoriScreen(
     chatUi: ChatUiState = ChatUiState(),
     onManualHostChanged: (String) -> Unit,
     onManualPortChanged: (String) -> Unit,
+    onPairingLinkInputChanged: (String) -> Unit = {},
+    onAcceptPairingLink: (String) -> Unit = {},
+    onConfirmReplaceLink: () -> Unit = {},
+    onDismissReplaceLink: () -> Unit = {},
     onBeginPairing: (DiscoveredInstance) -> Unit,
     onBeginManualPairing: () -> Unit,
     onConfirmPairingCode: (InstanceId, String) -> Unit,
@@ -316,8 +323,12 @@ fun ChidoriScreen(
                 pairingSuccessMessage = pairingSuccessMessage,
                 manualHost = manualHost,
                 manualPort = manualPort,
+                pairingLinkInput = pairingLinkInput,
+                pairingLinkError = pairingLinkError,
                 onManualHostChanged = onManualHostChanged,
                 onManualPortChanged = onManualPortChanged,
+                onPairingLinkInputChanged = onPairingLinkInputChanged,
+                onAcceptPairingLink = onAcceptPairingLink,
                 onBeginPairing = onBeginPairing,
                 onBeginManualPairing = onBeginManualPairing,
                 onResumePairing = onResumePairing,
@@ -338,6 +349,9 @@ fun ChidoriScreen(
         unpairConfirmFor = unpairConfirmFor,
         onDismissUnpairConfirm = onDismissUnpairConfirm,
         onConfirmUnpair = onConfirmUnpair,
+        pendingReplaceLinkName = pendingReplaceLinkName,
+        onConfirmReplaceLink = onConfirmReplaceLink,
+        onDismissReplaceLink = onDismissReplaceLink,
         pairingSheet = pairingSheet,
         onConfirmPairingCode = onConfirmPairingCode,
         onDismissPairingSheet = onDismissPairingSheet,
@@ -360,6 +374,9 @@ private fun ChidoriDialogs(
     unpairConfirmFor: InstanceId?,
     onDismissUnpairConfirm: () -> Unit,
     onConfirmUnpair: () -> Unit,
+    pendingReplaceLinkName: String? = null,
+    onConfirmReplaceLink: () -> Unit = {},
+    onDismissReplaceLink: () -> Unit = {},
     pairingSheet: PairingSheetState,
     onConfirmPairingCode: (InstanceId, String) -> Unit,
     onDismissPairingSheet: () -> Unit,
@@ -382,6 +399,30 @@ private fun ChidoriDialogs(
             displayName = pairedInstances.firstOrNull { it.instanceId == instanceId }?.displayName,
             onDismiss = onDismissUnpairConfirm,
             onConfirm = onConfirmUnpair,
+        )
+    }
+    // Spec §2.2(7): never silently overwrite an existing PAIRED token.
+    pendingReplaceLinkName?.let { name ->
+        AlertDialog(
+            onDismissRequest = onDismissReplaceLink,
+            title = { Text(stringResource(R.string.pairing_link_replace_title)) },
+            text = { Text(stringResource(R.string.pairing_link_replace_body, name)) },
+            confirmButton = {
+                TextButton(
+                    onClick = onConfirmReplaceLink,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(stringResource(R.string.pairing_link_replace_action))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onDismissReplaceLink,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
         )
     }
     (pairingSheet as? PairingSheetState.Active)?.let { sheet ->
@@ -440,6 +481,9 @@ fun ChidoriDetailContent(modifier: Modifier = Modifier) {
     val paired by viewModel.pairedInstances.collectAsStateWithLifecycle()
     val manualHost by viewModel.manualHost.collectAsStateWithLifecycle()
     val manualPort by viewModel.manualPort.collectAsStateWithLifecycle()
+    val pairingLinkInput by viewModel.pairingLinkInput.collectAsStateWithLifecycle()
+    val pairingLinkError by viewModel.pairingLinkError.collectAsStateWithLifecycle()
+    val pendingReplaceLinkName by viewModel.pendingReplaceLinkName.collectAsStateWithLifecycle()
     val pairingInProgressFor by viewModel.pairingInProgressFor.collectAsStateWithLifecycle()
     val pairingSheet by viewModel.pairingSheet.collectAsStateWithLifecycle()
     val lastPairingError by viewModel.lastPairingError.collectAsStateWithLifecycle()
@@ -580,8 +624,12 @@ fun ChidoriDetailContent(modifier: Modifier = Modifier) {
             pairingSuccessMessage = pairingSuccessMessage,
             manualHost = manualHost,
             manualPort = manualPort,
+            pairingLinkInput = pairingLinkInput,
+            pairingLinkError = pairingLinkError,
             onManualHostChanged = viewModel::onManualHostChanged,
             onManualPortChanged = viewModel::onManualPortChanged,
+            onPairingLinkInputChanged = viewModel::onPairingLinkInputChanged,
+            onAcceptPairingLink = viewModel::acceptPairingLink,
             onBeginPairing = viewModel::beginPairing,
             onBeginManualPairing = viewModel::beginManualPairing,
             onResumePairing = viewModel::resumePairing,
@@ -601,6 +649,9 @@ fun ChidoriDetailContent(modifier: Modifier = Modifier) {
         unpairConfirmFor = unpairConfirmFor,
         onDismissUnpairConfirm = viewModel::dismissUnpairConfirm,
         onConfirmUnpair = viewModel::confirmUnpair,
+        pendingReplaceLinkName = pendingReplaceLinkName,
+        onConfirmReplaceLink = viewModel::confirmReplacePairingLink,
+        onDismissReplaceLink = viewModel::dismissReplacePairingLink,
         pairingSheet = pairingSheet,
         onConfirmPairingCode = viewModel::confirmPairingCode,
         onDismissPairingSheet = viewModel::dismissPairingSheet,
@@ -622,8 +673,12 @@ private fun ChidoriBody(
     pairingSuccessMessage: String?,
     manualHost: String,
     manualPort: String,
+    pairingLinkInput: String = "",
+    pairingLinkError: String? = null,
     onManualHostChanged: (String) -> Unit,
     onManualPortChanged: (String) -> Unit,
+    onPairingLinkInputChanged: (String) -> Unit = {},
+    onAcceptPairingLink: (String) -> Unit = {},
     onBeginPairing: (DiscoveredInstance) -> Unit,
     onBeginManualPairing: () -> Unit,
     onResumePairing: (PairedInstance) -> Unit,
@@ -836,6 +891,63 @@ private fun ChidoriBody(
                 .heightIn(min = 48.dp),
         ) {
             Text(stringResource(R.string.chidori_pair))
+        }
+
+        // S6a: paste a one-time desktop link (or open a chidori://pair deep
+        // link). Both share ChidoriViewModel.acceptPairingLink.
+        val linkFieldDescription = stringResource(R.string.pairing_link_field_description)
+        Spacer(Modifier.height(16.dp))
+        Text(
+            text = stringResource(R.string.pairing_link_paste_label),
+            style = MaterialTheme.typography.titleSmall,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = stringResource(R.string.pairing_link_paste_helper),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = pairingLinkInput,
+            onValueChange = onPairingLinkInputChanged,
+            label = { Text(stringResource(R.string.pairing_link_paste_label)) },
+            placeholder = {
+                Text(
+                    text = stringResource(R.string.pairing_link_paste_hint),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            singleLine = true,
+            isError = pairingLinkError != null,
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = linkFieldDescription },
+        )
+        pairingLinkError?.let { error ->
+            val errorDescription = stringResource(R.string.pairing_link_error_description, error)
+            Text(
+                text = error,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier
+                    .padding(top = 4.dp)
+                    .semantics {
+                        liveRegion = LiveRegionMode.Assertive
+                        contentDescription = errorDescription
+                    },
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = { onAcceptPairingLink(pairingLinkInput) },
+            enabled = pairingLinkInput.isNotBlank() && pairingInProgressFor == null,
+            modifier = Modifier
+                .align(Alignment.End)
+                .heightIn(min = 48.dp),
+        ) {
+            Text(stringResource(R.string.pairing_link_paste_action))
         }
     }
 }
@@ -1294,7 +1406,9 @@ private fun PairingSheetDialog(
     val codeErrorDescription = sheet.codeError?.let { error ->
         stringResource(R.string.chidori_pairing_code_error_description, error)
     }
-    val dismissible = stage == PairingStage.ENTER_CODE || stage == PairingStage.CONNECTED
+    val dismissible = stage == PairingStage.ENTER_CODE ||
+        stage == PairingStage.CONNECTED ||
+        stage == PairingStage.FAILED
 
     LaunchedEffect(stage) {
         if (stage == PairingStage.ENTER_CODE) {
@@ -1314,16 +1428,16 @@ private fun PairingSheetDialog(
         ),
         icon = {
             Icon(
-                imageVector = if (stage == PairingStage.CONNECTED) {
-                    Icons.Outlined.CheckCircle
-                } else {
-                    Icons.Outlined.Computer
+                imageVector = when (stage) {
+                    PairingStage.CONNECTED -> Icons.Outlined.CheckCircle
+                    PairingStage.FAILED -> Icons.Outlined.WifiOff
+                    else -> Icons.Outlined.Computer
                 },
                 contentDescription = null,
-                tint = if (stage == PairingStage.CONNECTED) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
+                tint = when (stage) {
+                    PairingStage.CONNECTED -> MaterialTheme.colorScheme.primary
+                    PairingStage.FAILED -> MaterialTheme.colorScheme.error
+                    else -> MaterialTheme.colorScheme.onSurfaceVariant
                 },
             )
         },
@@ -1434,6 +1548,29 @@ private fun PairingSheetDialog(
                             ),
                         )
                     }
+                    PairingStage.CONFIRMING_LINK -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            stringResource(
+                                R.string.pairing_link_stage_confirming_body,
+                                target.displayName,
+                            ),
+                        )
+                    }
+                    PairingStage.FAILED -> Text(
+                        text = sheet.failureReason
+                            ?: stringResource(R.string.pairing_link_failed_generic),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.semantics {
+                            liveRegion = LiveRegionMode.Assertive
+                        },
+                    )
                 }
             }
         },
@@ -1452,7 +1589,14 @@ private fun PairingSheetDialog(
                 ) {
                     Text(stringResource(android.R.string.ok))
                 }
+                PairingStage.FAILED -> TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
+                    Text(stringResource(R.string.pairing_link_failed_dismiss))
+                }
                 PairingStage.CONTACTING,
+                PairingStage.CONFIRMING_LINK,
                 PairingStage.VERIFYING -> Unit
             }
         },

@@ -8,6 +8,7 @@ import com.xdutsuay.chidori.coordinator.pairing.data.PairedInstanceDao
 import com.xdutsuay.chidori.coordinator.pairing.data.PairedInstanceEntity
 import com.xdutsuay.chidori.coordinator.transport.CoordinatorApi
 import com.xdutsuay.chidori.coordinator.transport.PairingConfirmResult
+import com.xdutsuay.chidori.coordinator.transport.PairingConfirmation
 import com.xdutsuay.chidori.coordinator.transport.PairingOutcome
 import com.xdutsuay.chidori.secrets.SecretStore
 import kotlinx.coroutines.flow.Flow
@@ -26,7 +27,19 @@ data class PairingAttemptResult(
     val pairingCodeHint: String? = null,
     /** Protocol version reported by `/pairing/confirm`, for the Connected stage. */
     val protocolVersion: String? = null,
+    /** Categorised failure for the S6a link sheet (null on success). */
+    val linkFailure: PairingLinkFailure? = null,
 )
+
+/** Why a pairing-link confirm failed, for honest inline recovery wording. */
+enum class PairingLinkFailure {
+    /** 403/404 on /pairing/confirm: expired, already used, or wrong instance. */
+    EXPIRED_OR_USED,
+    /** Transport error: wrong Wi-Fi, desktop listener off, or wrong port. */
+    UNREACHABLE,
+    /** Other desktop response (e.g. 200 without auth_token). */
+    OTHER,
+}
 
 /**
  * Namespaced keys for companion secrets kept in [SecretStore]. Shared by the
@@ -52,6 +65,14 @@ interface PairingManager {
 
     /** Confirms a pairing code shown by the desktop app. */
     suspend fun confirmPairingCode(instanceId: InstanceId, code: String): PairingAttemptResult
+
+    /**
+     * S6a: redeems a parsed [PairingLink] directly at its `host:port` via
+     * `/pairing/confirm` — no `/pairing/begin`. Default keeps custom fakes
+     * backward compatible.
+     */
+    suspend fun confirmPairingLink(link: PairingLink): PairingAttemptResult =
+        error("Link pairing is not implemented by this PairingManager")
 
     /**
      * Re-points an already-paired instance at a freshly discovered
@@ -230,37 +251,7 @@ class PairingManagerImpl(
         val existing = store.get(instanceId)
             ?: return PairingAttemptResult(PairingState.NOT_PAIRED, "No pairing in progress for this instance")
         return when (val outcome = api.confirmPairing(instanceId, code)) {
-            is PairingConfirmResult.Success -> {
-                val result = outcome.confirmation
-                // Manual host:port pairing starts under a placeholder instanceId
-                // (the phone can't know the real one before first contact —
-                // protocol §2.2 keys trust by instance_id, not IP). The confirm
-                // response carries the server-asserted id; re-key the record and
-                // its secret to it so future discovery/monitor lookups match.
-                val confirmedId = result.instanceId ?: instanceId
-                if (confirmedId != instanceId) {
-                    store.remove(instanceId)
-                    deleteSecretQuietly(instanceId)
-                }
-                store.upsert(existing.copy(instanceId = confirmedId, pairingState = PairingState.PAIRED))
-                val stored = runCatching {
-                    secretStore.put(PairingSecretKeys.authToken(confirmedId.value), result.authToken)
-                }
-                if (stored.isSuccess) {
-                    PairingAttemptResult(
-                        PairingState.PAIRED,
-                        protocolVersion = result.protocolVersion.value,
-                    )
-                } else {
-                    // Paired on the desktop but the token can't be kept securely
-                    // here: say "re-pair" rather than pretending we're connected.
-                    store.upsert(existing.copy(instanceId = confirmedId, pairingState = PairingState.REQUIRES_REPAIR))
-                    PairingAttemptResult(
-                        PairingState.REQUIRES_REPAIR,
-                        "Secure token storage is unavailable on this device",
-                    )
-                }
-            }
+            is PairingConfirmResult.Success -> commitConfirmation(existing, outcome.confirmation)
             is PairingConfirmResult.Failure -> {
                 // A wrong/expired code must keep the in-progress record so the
                 // staged sheet can show an inline error, retry the code without
@@ -269,6 +260,76 @@ class PairingManagerImpl(
                 store.upsert(existing.copy(pairingState = PairingState.PAIRING_IN_PROGRESS))
                 PairingAttemptResult(PairingState.PAIRING_IN_PROGRESS, outcome.reason)
             }
+        }
+    }
+
+    override suspend fun confirmPairingLink(link: PairingLink): PairingAttemptResult {
+        val previous = store.get(link.instanceId)
+        // Optimistic row so the sheet can show the target while confirm is in
+        // flight; rolled back on any failure (spec §2.3 step 2 & 4).
+        val optimistic = PairedInstance(
+            instanceId = link.instanceId,
+            displayName = link.displayName,
+            lastKnownHost = link.host,
+            lastKnownPort = link.port,
+            pairingState = PairingState.PAIRING_IN_PROGRESS,
+        )
+        store.upsert(optimistic)
+        // No /pairing/begin — the desktop pre-seeded this one-time challenge.
+        return when (val outcome = api.confirmPairingAt(link.host, link.port, link.code)) {
+            is PairingConfirmResult.Success -> commitConfirmation(optimistic, outcome.confirmation)
+            is PairingConfirmResult.Failure -> {
+                when (val rollback = beginPairingRollback(previous, link.instanceId)) {
+                    is BeginPairingRollback.Remove -> store.remove(rollback.instanceId)
+                    is BeginPairingRollback.Restore -> store.upsert(rollback.previous)
+                }
+                val failure = when {
+                    outcome.statusCode == 403 || outcome.statusCode == 404 -> PairingLinkFailure.EXPIRED_OR_USED
+                    outcome.isNetworkError -> PairingLinkFailure.UNREACHABLE
+                    else -> PairingLinkFailure.OTHER
+                }
+                PairingAttemptResult(
+                    PairingState.NOT_PAIRED,
+                    errorDetail = outcome.reason,
+                    linkFailure = failure,
+                )
+            }
+        }
+    }
+
+    /**
+     * Shared success bookkeeping for both pairing paths: re-key the record and
+     * its Keystore secret to the server-asserted instance_id (protocol §2.2),
+     * store the bearer token outside Room, and fail closed to REQUIRES_REPAIR
+     * when secure storage is unavailable.
+     */
+    private suspend fun commitConfirmation(
+        record: PairedInstance,
+        result: PairingConfirmation,
+    ): PairingAttemptResult {
+        val confirmedId = result.instanceId ?: record.instanceId
+        if (confirmedId != record.instanceId) {
+            store.remove(record.instanceId)
+            deleteSecretQuietly(record.instanceId)
+        }
+        val paired = record.copy(instanceId = confirmedId, pairingState = PairingState.PAIRED)
+        store.upsert(paired)
+        val stored = runCatching {
+            secretStore.put(PairingSecretKeys.authToken(confirmedId.value), result.authToken)
+        }
+        return if (stored.isSuccess) {
+            PairingAttemptResult(
+                PairingState.PAIRED,
+                protocolVersion = result.protocolVersion.value,
+            )
+        } else {
+            // Paired on the desktop but the token can't be kept securely
+            // here: say "re-pair" rather than pretending we're connected.
+            store.upsert(paired.copy(pairingState = PairingState.REQUIRES_REPAIR))
+            PairingAttemptResult(
+                PairingState.REQUIRES_REPAIR,
+                "Secure token storage is unavailable on this device",
+            )
         }
     }
 

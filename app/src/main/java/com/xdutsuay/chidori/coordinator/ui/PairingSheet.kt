@@ -4,27 +4,36 @@ import com.xdutsuay.chidori.R
 import com.xdutsuay.chidori.coordinator.model.InstanceId
 import com.xdutsuay.chidori.coordinator.model.PairedInstance
 import com.xdutsuay.chidori.coordinator.model.PairingState
+import com.xdutsuay.chidori.coordinator.pairing.PairingLink
 
 /**
  * Where a pairing handshake started (plan §7 decision 5). Only [NEARBY] auto-opens
- * the monitor after a successful confirm; manual host:port entry can be a
- * "check once" usage and keeps the pairing success banner on the hub instead.
+ * the monitor after a successful confirm; manual host:port entry and [LINK]
+ * keep the pairing success banner on the hub instead (decision §7.5).
  */
 enum class PairingOrigin {
     NEARBY,
     MANUAL,
     EXISTING,
+    LINK,
 }
 
-/** Visible progression of the staged pairing sheet (plan §3.3, slice S2). */
+/** Visible progression of the staged pairing sheet (plan §3.3, S2 + S6a). */
 enum class PairingStage {
     CONTACTING,
     ENTER_CODE,
     VERIFYING,
-    CONNECTED;
+    CONNECTED,
+    CONFIRMING_LINK,
+    FAILED;
 
-    /** 1-based position in the four-step progression, for TalkBack. */
-    val stepNumber: Int get() = ordinal + 1
+    /** 1-based position for TalkBack; appended link stages keep the 4-step numbering intact. */
+    val stepNumber: Int
+        get() = when (this) {
+            CONFIRMING_LINK -> 4
+            FAILED -> 5
+            else -> ordinal + 1
+        }
 
     val labelRes: Int
         get() = when (this) {
@@ -32,6 +41,8 @@ enum class PairingStage {
             ENTER_CODE -> R.string.chidori_pairing_stage_enter_code
             VERIFYING -> R.string.chidori_pairing_stage_verifying
             CONNECTED -> R.string.chidori_pairing_stage_connected
+            CONFIRMING_LINK -> R.string.pairing_link_stage_confirming
+            FAILED -> R.string.pairing_link_stage_failed
         }
 }
 
@@ -60,11 +71,44 @@ sealed interface PairingSheetState {
         /** Inline code-entry error; a wrong/expired code never re-runs /pairing/begin. */
         val codeError: String? = null,
         val protocolVersion: String? = null,
+        /** Parsed one-time link when this sheet was opened from paste/scan/deep link. */
+        val link: PairingLink? = null,
+        /** Inline reason on [PairingStage.FAILED], e.g. expired or already used. */
+        val failureReason: String? = null,
     ) : PairingSheetState
 }
 
 fun PairingSheetState.start(target: PairingTarget): PairingSheetState.Active =
     PairingSheetState.Active(stage = PairingStage.CONTACTING, target = target)
+
+/** S6a: parsed link -> CONFIRMING_LINK (POST /pairing/confirm in flight, no begin). */
+fun PairingSheetState.startLink(link: PairingLink): PairingSheetState.Active =
+    PairingSheetState.Active(
+        stage = PairingStage.CONFIRMING_LINK,
+        target = PairingTarget(
+            instanceId = link.instanceId,
+            displayName = link.displayName,
+            host = link.host,
+            port = link.port,
+            origin = PairingOrigin.LINK,
+        ),
+        link = link,
+    )
+
+/** CONFIRMING_LINK -> CONNECTED (or FAILED with an honest inline reason). */
+fun PairingSheetState.Active.linkConfirmSucceeded(protocolVersion: String? = null): PairingSheetState.Active =
+    takeIf { stage == PairingStage.CONFIRMING_LINK }?.copy(
+        stage = PairingStage.CONNECTED,
+        failureReason = null,
+        protocolVersion = protocolVersion?.takeIf { it.isNotBlank() },
+    ) ?: this
+
+fun PairingSheetState.Active.linkConfirmFailed(reason: String): PairingSheetState.Active =
+    takeIf { stage == PairingStage.CONFIRMING_LINK }?.copy(
+        stage = PairingStage.FAILED,
+        failureReason = reason,
+        protocolVersion = null,
+    ) ?: this
 
 /** CONTACTING -> ENTER_CODE; the hint is descriptive text, never the code itself. */
 fun PairingSheetState.Active.beginSucceeded(codeHint: String?): PairingSheetState.Active =

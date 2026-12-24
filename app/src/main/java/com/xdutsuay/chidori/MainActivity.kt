@@ -10,6 +10,7 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.navigation.fragment.NavHostFragment
+import com.xdutsuay.chidori.coordinator.pairing.PairingLinkPendingHold
 import com.xdutsuay.chidori.coordinator.notifications.EXTRA_NEEDS_YOU_INSTANCE_ID
 import com.xdutsuay.chidori.coordinator.notifications.EXTRA_NEEDS_YOU_RUN_ID
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouPendingHold
@@ -69,6 +70,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         setContentView(R.layout.content_main)
+        handlePairingLinkIntent(intent)
         handleNeedsYouIntent(intent)
         handleComputerDeepLink(intent)
         handleLibraryDeepLink(intent)
@@ -77,9 +79,40 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        handlePairingLinkIntent(intent)
         handleNeedsYouIntent(intent)
         handleComputerDeepLink(intent)
         handleLibraryDeepLink(intent)
+    }
+
+    /**
+     * S6a: `chidori://pair?...` via ACTION_VIEW (cold start on singleTop or
+     * warm `onNewIntent`). Capture the raw link once, clear intent.data so
+     * rotation/MAIN recreation cannot replay it, hold it for the Chidori
+     * ViewModel, and navigate to the companion hub. Parsing happens in
+     * [com.xdutsuay.chidori.coordinator.pairing.PairingLink.parse] — the
+     * Activity never interprets or logs the payload.
+     */
+    private fun handlePairingLinkIntent(intent: Intent?) {
+        if (intent == null || intent.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        if (uri.scheme != "chidori" || uri.host != "pair") return
+        val raw = uri.toString()
+        intent.data = null
+        intent.action = Intent.ACTION_MAIN
+        PairingLinkPendingHold.offer(raw)
+
+        val navHost = supportFragmentManager
+            .findFragmentById(R.id.nav_host_fragment) as? NavHostFragment
+            ?: return
+        val nav = navHost.navController
+        if (nav.currentDestination?.id != R.id.nav_chidori) {
+            window.decorView.post {
+                if (nav.currentDestination?.id != R.id.nav_chidori) {
+                    runCatching { nav.navigate(R.id.nav_chidori) }
+                }
+            }
+        }
     }
 
     /**

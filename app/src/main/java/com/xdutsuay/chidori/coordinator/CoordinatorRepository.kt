@@ -22,6 +22,8 @@ import com.xdutsuay.chidori.coordinator.model.resolveActiveDesktop
 import com.xdutsuay.chidori.coordinator.node.DefaultNodeRegistrationCapability
 import com.xdutsuay.chidori.coordinator.node.NodeRegistrationCapability
 import com.xdutsuay.chidori.coordinator.pairing.PairedInstanceStore
+import com.xdutsuay.chidori.coordinator.pairing.PairingAttemptResult
+import com.xdutsuay.chidori.coordinator.pairing.PairingLink
 import com.xdutsuay.chidori.coordinator.pairing.PairingManager
 import com.xdutsuay.chidori.coordinator.pairing.PairingManagerImpl
 import com.xdutsuay.chidori.coordinator.pairing.PairingSecretKeys
@@ -147,6 +149,14 @@ class CoordinatorRepository(context: Context) : CoordinatorMonitorSource {
      * a resolved instance.
      */
     fun manualEndpoint(host: String, port: Int): ManualEndpoint = ManualEndpoint(host, port)
+
+    /**
+     * S6a pairing-link/QR path (spec §2.1): redeems a parsed one-time link
+     * directly on its `host:port` via `/pairing/confirm`, with no
+     * `/pairing/begin`. UI reaches pairing only through this boundary.
+     */
+    suspend fun acceptPairingLink(link: PairingLink): PairingAttemptResult =
+        pairingManager.confirmPairingLink(link)
 
     // Coordinator status/run monitor (protocol §2.4, PRD.md §6.3). Plain
     // suspend pass-throughs to CoordinatorApi rather than Flows — the

@@ -22,6 +22,11 @@ import com.xdutsuay.chidori.coordinator.notifications.NeedsYouBadgeStore
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouNotification
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouPendingHold
 import com.xdutsuay.chidori.coordinator.node.NodeInferenceHub
+import com.xdutsuay.chidori.coordinator.pairing.PairingAttemptResult
+import com.xdutsuay.chidori.coordinator.pairing.PairingLink
+import com.xdutsuay.chidori.coordinator.pairing.PairingLinkFailure
+import com.xdutsuay.chidori.coordinator.pairing.PairingLinkPendingHold
+import com.xdutsuay.chidori.coordinator.pairing.PairingLinkResult
 import com.xdutsuay.chidori.coordinator.transport.isAuthLost
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineScope
@@ -71,6 +76,20 @@ class ChidoriViewModel(
 
     private val _manualPort = MutableStateFlow(ProtocolVersion.DEFAULT_COMPANION_PORT.toString())
     val manualPort: StateFlow<String> = _manualPort.asStateFlow()
+
+    /** S6a paste field state; shared by phone hub and tablet detail pane. */
+    private val _pairingLinkInput = MutableStateFlow("")
+    val pairingLinkInput: StateFlow<String> = _pairingLinkInput.asStateFlow()
+
+    /** Inline parse / version-mismatch error beneath the paste field. */
+    private val _pairingLinkError = MutableStateFlow<String?>(null)
+    val pairingLinkError: StateFlow<String?> = _pairingLinkError.asStateFlow()
+
+    /** Link targeting an already-paired desktop; requires explicit replacement. */
+    private val _pendingReplaceLink = MutableStateFlow<PairingLink?>(null)
+    val pendingReplaceLinkName: StateFlow<String?> = _pendingReplaceLink
+        .map { it?.displayName }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private val _pairingInProgressFor = MutableStateFlow<InstanceId?>(null)
     val pairingInProgressFor: StateFlow<InstanceId?> = _pairingInProgressFor.asStateFlow()
@@ -309,6 +328,115 @@ class ChidoriViewModel(
         startPairing(placeholder, PairingOrigin.MANUAL)
     }
 
+    fun onPairingLinkInputChanged(value: String) {
+        _pairingLinkInput.value = value
+        _pairingLinkError.value = null
+    }
+
+    /**
+     * Single entry point for S6a paste, `chidori://pair` deep links and (later)
+     * S6b QR scan. Strict parse happens first — an invalid or secret-bearing
+     * link never reaches the network. Valid links confirm directly via
+     * [CoordinatorRepository.acceptPairingLink] with no `/pairing/begin`.
+     */
+    fun acceptPairingLink(raw: String) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return
+        // Clear the field on every attempt so a secret-bearing link doesn't
+        // linger in Compose state (spec §2.3 step 5 / §3).
+        _pairingLinkInput.value = ""
+        _pairingLinkError.value = null
+        when (val parsed = PairingLink.parse(trimmed)) {
+            is PairingLinkResult.Invalid -> {
+                _pairingLinkError.value = parsed.message { getApplication<Application>().getString(it) }
+            }
+            is PairingLinkResult.Valid -> {
+                val link = parsed.link
+                if (link.isUnsupportedVersionHint()) {
+                    _pairingLinkError.value = getApplication<Application>().getString(
+                        R.string.pairing_link_error_version_mismatch,
+                        link.protocolVersion?.value.orEmpty(),
+                        ProtocolVersion.CURRENT.value,
+                    )
+                    return
+                }
+                val existing = _pairedInstances.value.firstOrNull { it.instanceId == link.instanceId }
+                if (existing != null && existing.pairingState == PairingState.PAIRED) {
+                    // Spec §2.2(7): never silently replace an existing token.
+                    _pendingReplaceLink.value = link
+                    return
+                }
+                submitPairingLink(link)
+            }
+        }
+    }
+
+    /** Consumes the process-wide pending `chidori://pair` link from MainActivity. */
+    fun consumePairingLinkPending() {
+        val raw = PairingLinkPendingHold.take() ?: return
+        acceptPairingLink(raw)
+    }
+
+    fun confirmReplacePairingLink() {
+        val link = _pendingReplaceLink.value ?: return
+        _pendingReplaceLink.value = null
+        submitPairingLink(link)
+    }
+
+    fun dismissReplacePairingLink() {
+        _pendingReplaceLink.value = null
+    }
+
+    private fun submitPairingLink(link: PairingLink) {
+        connectedSheetJob?.cancel()
+        _pairingLinkError.value = null
+        _lastPairingError.value = null
+        _pairingInProgressFor.value = link.instanceId
+        _pairingSheet.value = PairingSheetState.Hidden.startLink(link)
+        viewModelScope.launch {
+            val result = coordinatorRepository.acceptPairingLink(link)
+            val active = (_pairingSheet.value as? PairingSheetState.Active)
+                ?.takeIf { it.target.instanceId == link.instanceId && it.stage == PairingStage.CONFIRMING_LINK }
+                ?: return@launch
+            if (result.state == PairingState.PAIRED) {
+                _pairingSheet.value = active.linkConfirmSucceeded(result.protocolVersion)
+                _pairingInProgressFor.value = null
+                _desktopDetail.value = null
+                // Decision §7.5: LINK never auto-opens the monitor; show the hub banner.
+                _pairingSuccessMessage.value = getApplication<Application>().getString(
+                    R.string.chidori_pairing_success_banner,
+                    active.target.displayName,
+                )
+                connectedSheetJob?.cancel()
+                connectedSheetJob = viewModelScope.launch {
+                    delay(CONNECTED_STAGE_VISIBLE_MILLIS)
+                    if ((_pairingSheet.value as? PairingSheetState.Active)?.stage == PairingStage.CONNECTED) {
+                        _pairingSheet.value = PairingSheetState.Hidden
+                    }
+                }
+            } else {
+                _pairingInProgressFor.value = null
+                _pairingSheet.value = active.linkConfirmFailed(linkFailureText(link, result))
+            }
+        }
+    }
+
+    private fun linkFailureText(link: PairingLink, result: PairingAttemptResult): String {
+        val app = getApplication<Application>()
+        return when (result.linkFailure) {
+            PairingLinkFailure.EXPIRED_OR_USED ->
+                app.getString(R.string.pairing_link_failed_expired_or_used)
+            PairingLinkFailure.UNREACHABLE ->
+                app.getString(R.string.pairing_link_failed_unreachable, link.address)
+            PairingLinkFailure.OTHER -> when {
+                result.errorDetail?.contains("auth_token", ignoreCase = true) == true ->
+                    app.getString(R.string.pairing_link_failed_no_token)
+                else -> app.getString(R.string.pairing_link_failed_generic)
+            }
+            null -> app.getString(R.string.pairing_link_failed_generic)
+        }
+    }
+
     fun confirmPairingCode(instanceId: InstanceId, code: String) {
         val active = _pairingSheet.value as? PairingSheetState.Active ?: return
         if (active.target.instanceId != instanceId || active.stage != PairingStage.ENTER_CODE) return
@@ -362,8 +490,11 @@ class ChidoriViewModel(
     /** Back/outside dismissal of the sheet; leaves any unfinished record recoverable. */
     fun dismissPairingSheet() {
         val active = _pairingSheet.value as? PairingSheetState.Active ?: return
-        // Never abandon an in-flight handshake; CONNECTED may be dismissed early.
-        if (active.stage == PairingStage.CONTACTING || active.stage == PairingStage.VERIFYING) return
+        // Never abandon an in-flight handshake; CONNECTED/FAILED may be dismissed early.
+        if (active.stage == PairingStage.CONTACTING ||
+            active.stage == PairingStage.VERIFYING ||
+            active.stage == PairingStage.CONFIRMING_LINK
+        ) return
         connectedSheetJob?.cancel()
         _pairingSheet.value = PairingSheetState.Hidden
         if (active.stage != PairingStage.CONNECTED) _pairingInProgressFor.value = null
@@ -975,6 +1106,9 @@ class ChidoriViewModel(
     fun consumeNeedsYouPending() {
         tryOpenPendingNeedsYou(_pairedInstances.value)
         maybeOpenPendingRemoteChat(_pairedInstances.value)
+        // Same resume/entry hook consumes a chidori://pair deep link held by
+        // MainActivity (phone Fragment and tablet detail pane both call this).
+        consumePairingLinkPending()
     }
 
     /** Hub "Ask desktop" — open first paired monitor + remote chat. */

@@ -64,7 +64,15 @@ sealed interface PairingOutcome {
 
 sealed interface PairingConfirmResult {
     data class Success(val confirmation: PairingConfirmation) : PairingConfirmResult
-    data class Failure(val reason: String) : PairingConfirmResult
+    data class Failure(
+        val reason: String,
+        /** HTTP status when the desktop answered; null for transport failures. */
+        val statusCode: Int? = null,
+        /** Optional machine-readable error from the 403 body (spec §1.3), whitelisted. */
+        val errorCode: String? = null,
+        /** True for an IOException/timeout, as opposed to a desktop response. */
+        val isNetworkError: Boolean = false,
+    ) : PairingConfirmResult
 }
 
 /**
@@ -100,6 +108,24 @@ internal fun parsePairingCodeHint(body: String?): String? {
     return runCatching {
         JSONObject(body).optString("pairing_code_hint").trim().takeIf { it.isNotBlank() }
     }.getOrNull()
+}
+
+/**
+ * Whitelisted machine-readable `error` from a 403 /pairing/confirm body
+ * (spec §1.3). Any other value is ignored so an arbitrary server string can
+ * never reach the UI or logs.
+ */
+private val KNOWN_PAIRING_ERROR_CODES = setOf(
+    "pairing_code_expired",
+    "pairing_code_used",
+    "pairing_code_invalid",
+    "pairing_code_wrong_instance",
+)
+
+internal fun parsePairingErrorCode(body: String?): String? {
+    if (body.isNullOrBlank()) return null
+    val code = runCatching { JSONObject(body).optString("error") }.getOrNull() ?: return null
+    return code.takeIf { it in KNOWN_PAIRING_ERROR_CODES }
 }
 
 /**
@@ -175,6 +201,15 @@ interface CoordinatorApi {
     suspend fun beginPairing(instanceId: InstanceId, host: String, port: Int): PairingOutcome
 
     suspend fun confirmPairing(instanceId: InstanceId, code: String): PairingConfirmResult
+
+    /**
+     * S6a link/QR path: POST /pairing/confirm directly to the link's
+     * [host]:[port] with the desktop pre-seeded one-time challenge — no
+     * `/pairing/begin` call (spec §1.3). Default keeps existing fakes
+     * backward compatible.
+     */
+    suspend fun confirmPairingAt(host: String, port: Int, code: String): PairingConfirmResult =
+        error("Link pairing is not implemented by this CoordinatorApi")
 
     suspend fun revokePairing(instanceId: InstanceId)
 
@@ -437,17 +472,33 @@ class OkHttpCoordinatorApi(
     override suspend fun confirmPairing(instanceId: InstanceId, code: String): PairingConfirmResult {
         val base = baseUrl(instanceId)
             ?: return PairingConfirmResult.Failure("No known address for this instance")
+        return postPairingConfirm("$base/pairing/confirm", code, "confirmPairing for ${instanceId.value}")
+    }
+
+    override suspend fun confirmPairingAt(host: String, port: Int, code: String): PairingConfirmResult =
+        postPairingConfirm("http://$host:$port/pairing/confirm", code, "confirmPairingAt $host:$port")
+
+    private suspend fun postPairingConfirm(
+        url: String,
+        code: String,
+        logContext: String,
+    ): PairingConfirmResult {
         val body = JSONObject().put("code", code).toString()
         val request = Request.Builder()
-            .url("$base/pairing/confirm")
+            .url(url)
             .post(body.toRequestBody(JSON_MEDIA_TYPE.toMediaType()))
             .build()
         return runCatching {
             onIo {
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
+                        // 403/404 on the link path means expired / already used;
+                        // keep the status (and whitelisted error code) for the UI.
+                        val errorCode = parsePairingErrorCode(runCatching { response.body?.string() }.getOrNull())
                         return@use PairingConfirmResult.Failure(
-                            "Desktop returned HTTP ${response.code} for /pairing/confirm"
+                            reason = "Desktop returned HTTP ${response.code} for /pairing/confirm",
+                            statusCode = response.code,
+                            errorCode = errorCode,
                         )
                     }
                     val bodyString = response.body?.string()
@@ -470,8 +521,8 @@ class OkHttpCoordinatorApi(
                 }
             }
         }.getOrElse { e ->
-            Log.w(TAG, "confirmPairing for ${instanceId.value} failed", e)
-            PairingConfirmResult.Failure(e.describeForUi())
+            Log.w(TAG, "$logContext failed", e)
+            PairingConfirmResult.Failure(e.describeForUi(), isNetworkError = true)
         }
     }
 
