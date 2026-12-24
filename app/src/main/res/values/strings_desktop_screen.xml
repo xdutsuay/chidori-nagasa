@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Desktop -> phone screen viewer (COMPANION-FEATURE-GAPS.md §3.4 item 2).
+     Kept in its own values file so parallel strings.xml edits never collide. -->
+<resources>
+    <string name="desktop_screen_viewer_title">View desktop screen</string>
+    <string name="desktop_screen_start">Start viewing</string>
+    <string name="desktop_screen_start_detail">Screen sharing requires your explicit start. Viewing is foreground only and stops automatically after 30 seconds without interaction or 5 minutes total.</string>
+    <string name="desktop_screen_provenance">Screen shared from %1$s</string>
+    <string name="desktop_screen_stop">Stop</string>
+    <string name="desktop_screen_stop_description">Stop viewing desktop screen</string>
+    <string name="desktop_screen_rotate">Rotate</string>
+    <string name="desktop_screen_rotate_description">Rotate screen 90 degrees</string>
+    <string name="desktop_screen_reset_zoom">Reset view</string>
+    <string name="desktop_screen_reset_zoom_description">Reset zoom and rotation to original view</string>
+    <string name="desktop_screen_frame_description">Live desktop screen image from %1$s. Pinch to zoom or use two fingers to rotate.</string>
+    <string name="desktop_screen_zoom_label">Zoom %1$.1fx, rotation %2$d degrees</string>
+    <string name="desktop_screen_requires_update">Requires chidori desktop update</string>
+    <string name="desktop_screen_requires_update_detail">%1$s does not advertise screen sharing yet. Update chidori desktop to enable it, then try again.</string>
+    <string name="desktop_screen_requires_app_update">Update Chidori to view this screen</string>
+    <string name="desktop_screen_requires_app_update_detail">%1$s speaks a newer protocol version. Update this app to view its screen.</string>
+    <string name="desktop_screen_capability_unknown">Checking screen sharing support for %1$s…</string>
+    <string name="desktop_screen_idle_closed">Screen viewing stopped after 30 seconds without interaction.</string>
+    <string name="desktop_screen_expiry_closed">Screen viewing stopped after 5 minutes.</string>
+    <string name="desktop_screen_background_closed">Screen viewing stopped when the app went into the background.</string>
+    <string name="desktop_screen_disconnected">Lost connection to %1$s.</string>
+    <string name="desktop_screen_stopped">You stopped viewing %1$s.</string>
+    <string name="desktop_screen_capability_lost">%1$s no longer offers screen sharing.</string>
+    <string name="desktop_screen_error">Could not load the desktop screen.</string>
+    <string name="desktop_screen_frame_dropped">A frame exceeded the size limit and was skipped.</string>
+    <string name="desktop_screen_retry">Try again</string>
+    <string name="desktop_screen_close_description">Close desktop screen viewer</string>
+    <string name="desktop_screen_launcher_description">Open the desktop screen viewer for %1$s</string>
+</resources>
