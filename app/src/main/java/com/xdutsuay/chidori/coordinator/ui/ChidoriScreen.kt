@@ -262,6 +262,7 @@ fun ChidoriScreen(
                 onRetry = onRetryChat,
                 onRepair = onRepairMonitored,
                 modifier = contentModifier,
+                cachedMessageIds = chatUi.cachedMessageIds,
             )
             monitoredInstance != null -> ChidoriMonitorContent(
                 displayName = monitoredInstance.displayName,
@@ -575,6 +576,7 @@ fun ChidoriDetailContent(modifier: Modifier = Modifier) {
             onRetry = viewModel::retryChatNow,
             onRepair = viewModel::repairMonitoredPairing,
             modifier = modifier.fillMaxSize(),
+            cachedMessageIds = chatUi.cachedMessageIds,
         )
         monitored != null -> ChidoriMonitorContent(
             displayName = monitored.displayName,

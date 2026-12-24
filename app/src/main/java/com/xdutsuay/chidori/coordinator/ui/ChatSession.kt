@@ -27,8 +27,11 @@ data class ChatUiState(
     val awaitingReply: Boolean = false,
     val reconnectAttempt: Int = 0,
     val authLost: Boolean = false,
+    /** F1: ids of messages restored from the local cache, not freshly delivered. */
+    val cachedMessageIds: Set<String> = emptySet(),
 ) {
     val isOpen: Boolean get() = desktop != null
+    val hasCachedMessages: Boolean get() = cachedMessageIds.isNotEmpty()
 }
 
 /**
@@ -54,6 +57,13 @@ internal class ChatSession(instance: PairedInstance) {
 
     var streamJob: Job? = null
     var connectionJob: Job? = null
+
+    /** F1: one best-effort Room restore per desktop session, not per switch. */
+    var historyRestoreStarted: Boolean = false
+
+    /** Set on unpair; suppresses in-flight best-effort cache writes. */
+    @Volatile
+    var cacheInvalidated: Boolean = false
 
     fun updateInstance(updated: PairedInstance) {
         // Room re-emits paired rows on every metadata write (a probe's lastSeen),
@@ -111,12 +121,17 @@ internal class ChatSessionRegistry {
 
     fun get(instanceId: String): ChatSession? = sessions[instanceId]
 
-    fun remove(instanceId: String): ChatSession? = sessions.remove(instanceId)
+    fun remove(instanceId: String): ChatSession? = sessions.remove(instanceId)?.also {
+        it.cacheInvalidated = true
+    }
 
     /** Drops sessions for unpaired desktops (their sockets and drafts go with them). */
     fun retainOnly(instanceIds: Set<String>) {
         (sessions.keys - instanceIds).toList().forEach { id ->
-            sessions.remove(id)?.stopStreams()
+            sessions.remove(id)?.let { removed ->
+                removed.cacheInvalidated = true
+                removed.stopStreams()
+            }
         }
     }
 

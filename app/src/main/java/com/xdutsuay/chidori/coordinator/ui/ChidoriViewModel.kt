@@ -31,6 +31,7 @@ import com.xdutsuay.chidori.coordinator.pairing.PairingLinkResult
 import com.xdutsuay.chidori.coordinator.transport.isAuthLost
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -45,6 +46,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -612,6 +614,9 @@ class ChidoriViewModel(
             // Transport entries outlive the paired row otherwise: a stale
             // AUTH_LOST chip or a live chat socket for a desktop that is gone.
             coordinatorRepository.disconnectDesktop(instanceId)
+            // F1: cached chat history is scoped to the pairing; best-effort
+            // cleanup so a DB error can never block unpair.
+            runCatching { coordinatorRepository.clearRemoteChatHistory(instanceId) }
             coordinatorRepository.pairingManager.unpair(instanceId)
         }
     }
@@ -1309,8 +1314,9 @@ class ChidoriViewModel(
     // --- Remote chat (PRD.md §6.4) -----------------------------------------
     // Routed through the monitored instance's coordinator; the surface must
     // stay clearly distinct from on-device chat (different privacy
-    // properties — PRD §6.4/§7). Messages live in memory for the lifetime of
-    // the open chat only; the desktop side owns durable history in v1.
+    // properties — PRD §6.4/§7). F1 adds a phone-only durable cache per
+    // desktop so process death / surface switches keep the transcript; the
+    // desktop still owns authoritative history on the wire.
 
     // One chat session per desktop (M4), keyed by instance id. The visible
     // session is mirrored into [_chatUi]; hidden sessions keep their messages,
@@ -1341,8 +1347,34 @@ class ChidoriViewModel(
         current?.stopStreams()
         val session = chatSessions.sessionFor(instance)
         setActiveChat(session)
+        restoreCachedChatHistory(session)
         startChatStreams(session)
         viewModelScope.launch { negotiateConnection(instance.instanceId) }
+    }
+
+    /**
+     * F1: restores this desktop's cached transcript once per session, off the
+     * main thread and best-effort. Draft, connection state and any live frames
+     * already received are preserved; cached-only messages are marked so the
+     * UI never claims they were freshly delivered.
+     */
+    private fun restoreCachedChatHistory(session: ChatSession) {
+        if (session.historyRestoreStarted) return
+        session.historyRestoreStarted = true
+        val instanceId = session.instance.instanceId
+        viewModelScope.launch {
+            val cached = runCatching {
+                withContext(Dispatchers.IO) { coordinatorRepository.loadRemoteChatHistory(instanceId) }
+            }.getOrNull() ?: return@launch
+            if (cached.isEmpty() || session.cacheInvalidated) return@launch
+            updateChat(session) { current ->
+                val merged = mergeRemoteChatHistory(cached, current.messages)
+                current.copy(
+                    messages = merged.messages,
+                    cachedMessageIds = merged.cachedMessageIds,
+                )
+            }
+        }
     }
 
     /** Mirrors the visible session into the UI snapshot; hidden sessions keep their own state. */
@@ -1404,15 +1436,36 @@ class ChidoriViewModel(
                 runCatching {
                     coordinatorRepository.observeRemoteChat(instance.instanceId)
                         .collect { message ->
+                            val toCache = coalesceRemoteChatForPersistence(
+                                session.state.value.messages,
+                                message,
+                            )
                             updateChat(session) { current ->
+                                val history = appendLiveRemoteChat(
+                                    RemoteChatHistoryState(current.messages, current.cachedMessageIds),
+                                    message,
+                                )
                                 current.copy(
-                                    messages = coalesceRemoteChat(current.messages, message),
+                                    messages = history.messages,
+                                    cachedMessageIds = history.cachedMessageIds,
                                     awaitingReply = if (!message.fromUser) {
                                         false
                                     } else {
                                         current.awaitingReply
                                     },
                                 )
+                            }
+                            // Best-effort persistence off the main thread: a
+                            // Room error must never fail a live chat stream.
+                            viewModelScope.launch(Dispatchers.IO) {
+                                if (!session.cacheInvalidated) {
+                                    runCatching {
+                                        coordinatorRepository.cacheRemoteChatMessage(
+                                            session.instance.instanceId,
+                                            toCache,
+                                        )
+                                    }
+                                }
                             }
                         }
                 }

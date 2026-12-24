@@ -20,16 +20,20 @@ import com.xdutsuay.chidori.secrets.SecretStore
  * Version 3 added nullable per-desktop connection metadata
  * (`lastSeen` / `lastConnected` / `lastProtocolVersion` / `lastUsedAt`) for the
  * multi-desktop work (M2); see [migration2To3].
+ * Version 4 added the phone-only durable remote chat cache (`remote_chat_messages`)
+ * for F1; see [MIGRATION_3_4]. No wire-contract or token-storage change.
  * Schemas are exported to `app/schemas/` so migrations stay reviewable.
  */
 @Database(
-    entities = [PairedInstanceEntity::class],
-    version = 3,
+    entities = [PairedInstanceEntity::class, RemoteChatMessageEntity::class],
+    version = 4,
     exportSchema = true,
 )
 abstract class CoordinatorDatabase : RoomDatabase() {
 
     abstract fun pairedInstanceDao(): PairedInstanceDao
+
+    abstract fun remoteChatDao(): RemoteChatDao
 
     companion object {
         @Volatile
@@ -42,7 +46,7 @@ abstract class CoordinatorDatabase : RoomDatabase() {
                     CoordinatorDatabase::class.java,
                     "chidori_coordinator.db",
                 )
-                    .addMigrations(migration1To2(secretStore), migration2To3())
+                    .addMigrations(migration1To2(secretStore), migration2To3(), MIGRATION_3_4)
                     .build()
                     .also { INSTANCE = it }
             }
@@ -126,5 +130,33 @@ abstract class CoordinatorDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE `paired_instances` ADD COLUMN `lastUsedAtEpochMillis` INTEGER")
             }
         }
+
+        /**
+         * v3 → v4 (F1): create the phone-only remote chat cache and its
+         * `(instanceId, sessionId, sentAtEpochMillis, messageId)` ordering
+         * index. Additive only — paired rows, tokens and existing migrations
+         * are untouched; no foreign-key cascade that would break legacy rows.
+         */
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `remote_chat_messages` (" +
+                        "`instanceId` TEXT NOT NULL, " +
+                        "`sessionId` TEXT NOT NULL, " +
+                        "`messageId` TEXT NOT NULL, " +
+                        "`fromUser` INTEGER NOT NULL, " +
+                        "`text` TEXT NOT NULL, " +
+                        "`sentAtEpochMillis` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`instanceId`, `sessionId`, `messageId`))"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_remote_chat_messages_order` " +
+                        "ON `remote_chat_messages` " +
+                        "(`instanceId`, `sessionId`, `sentAtEpochMillis`, `messageId`)"
+                )
+            }
+        }
+
+        fun migration3To4(): Migration = MIGRATION_3_4
     }
 }

@@ -12,6 +12,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -24,6 +25,8 @@ import org.robolectric.RobolectricTestRunner
  *   repair instead of failing the migration.
  * - 2 → 3: nullable per-desktop metadata columns are added without touching
  *   rows, pairing state or endpoints.
+ * - 3 → 4: the phone-only remote chat cache table and ordering index are
+ *   created without touching paired rows or tokens (F1).
  *
  * Each old database is created with the exact SQL exported in
  * `app/schemas/…/<version>.json` (without Room's identity table, which Room
@@ -80,11 +83,30 @@ class CoordinatorDatabaseMigrationTest {
         db.close()
     }
 
+    /** Exact v3 schema from `app/schemas/…/3.json`. */
+    private fun createV3Database(vararg rows: String) {
+        context.getDatabasePath(dbName).parentFile?.mkdirs()
+        val db = SQLiteDatabase.openOrCreateDatabase(context.getDatabasePath(dbName), null)
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `paired_instances` (" +
+                "`instanceId` TEXT NOT NULL, `displayName` TEXT NOT NULL, " +
+                "`lastKnownHost` TEXT NOT NULL, `lastKnownPort` INTEGER NOT NULL, " +
+                "`pairingState` TEXT NOT NULL, `nodeModeEnabled` INTEGER NOT NULL, " +
+                "`pairedAtEpochMillis` INTEGER NOT NULL, `lastSeenAtEpochMillis` INTEGER, " +
+                "`lastConnectedAtEpochMillis` INTEGER, `lastProtocolVersion` TEXT, " +
+                "`lastUsedAtEpochMillis` INTEGER, PRIMARY KEY(`instanceId`))"
+        )
+        rows.forEach { db.execSQL(it) }
+        db.version = 3
+        db.close()
+    }
+
     private fun openLatest(secrets: FakeSecretStore): CoordinatorDatabase =
         Room.databaseBuilder(context, CoordinatorDatabase::class.java, dbName)
             .addMigrations(
                 CoordinatorDatabase.migration1To2(secrets),
                 CoordinatorDatabase.migration2To3(),
+                CoordinatorDatabase.MIGRATION_3_4,
             )
             .allowMainThreadQueries()
             .build()
@@ -180,6 +202,43 @@ class CoordinatorDatabaseMigrationTest {
         assertEquals(PairingState.PAIRED.name, row.pairingState)
         assertEquals("10.0.0.5", row.lastKnownHost)
         assertEquals(111L, row.pairedAtEpochMillis)
+        db.close()
+    }
+
+    @Test
+    fun `v3 to v4 adds the remote chat cache and index without touching paired rows`() = runBlocking {
+        createV3Database(
+            "INSERT INTO paired_instances VALUES " +
+                "('srv-1','Desk','10.0.0.5',8027,'PAIRED',0,111,NULL,500,'1.2.0',700)",
+            "INSERT INTO paired_instances VALUES " +
+                "('srv-2','Laptop','10.0.0.6',8028,'REQUIRES_REPAIR',1,222,NULL,NULL,NULL,NULL)",
+        )
+        val db = openLatest(FakeSecretStore())
+
+        val rows = db.pairedInstanceDao().getAll()
+        assertEquals(listOf("srv-2", "srv-1"), rows.map { it.instanceId })
+        assertEquals("Desk", rows.first { it.instanceId == "srv-1" }.displayName)
+        assertEquals("10.0.0.5", rows.first { it.instanceId == "srv-1" }.lastKnownHost)
+        assertEquals(PairingState.PAIRED.name, rows.first { it.instanceId == "srv-1" }.pairingState)
+        assertEquals(700L, rows.first { it.instanceId == "srv-1" }.lastUsedAtEpochMillis)
+
+        db.remoteChatDao().upsert(
+            RemoteChatMessageEntity(
+                instanceId = "srv-1",
+                messageId = "m1",
+                fromUser = false,
+                text = "restored",
+                sentAtEpochMillis = 1_000L,
+            ),
+        )
+        assertEquals("restored", db.remoteChatDao().getSession("srv-1").single().text)
+
+        val indexNames = mutableListOf<String>()
+        db.openHelper.readableDatabase.query("PRAGMA index_list(`remote_chat_messages`)").use { cursor ->
+            val nameIndex = cursor.getColumnIndex("name")
+            while (cursor.moveToNext()) indexNames += cursor.getString(nameIndex)
+        }
+        assertTrue("index_remote_chat_messages_order" in indexNames)
         db.close()
     }
 }

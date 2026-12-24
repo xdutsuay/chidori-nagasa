@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="remote_chat_history_cached_banner">Showing cached messages from %1$s — not freshly delivered</string>
+    <string name="remote_chat_history_cached_label">Cached on this phone</string>
+</resources>

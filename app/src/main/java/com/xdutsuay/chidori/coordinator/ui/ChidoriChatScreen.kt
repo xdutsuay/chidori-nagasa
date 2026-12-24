@@ -101,9 +101,11 @@ private const val VOICE_RESULT_DISPLAY_MILLIS = 1_000L
  * ChidoriMonitorScreen's kdoc for why (tablet detail pane has no
  * NavController). [showBackHeader] follows the same convention.
  *
- * Messages come exclusively from the server stream — the desktop echoes the
- * user's own messages back with `from_user=true` (WIRE_CONTRACT.md), so
- * there is no local echo to reconcile or de-duplicate.
+ * Messages come from the server stream — the desktop echoes the user's own
+ * messages back with `from_user=true` (WIRE_CONTRACT.md), so there is no local
+ * echo to reconcile or de-duplicate. F1 additionally restores phone-only
+ * cached rows after process death; [cachedMessageIds] marks those bubbles so
+ * they are never mistaken for freshly delivered replies.
  *
  * Input stays ViewModel-controlled (not [com.xdutsuay.chidori.conversation.UserInput])
  * so a failed send keeps the draft (PRD §6.4).
@@ -126,6 +128,8 @@ fun ChidoriChatContent(
     onRetry: () -> Unit = {},
     onRepair: () -> Unit = {},
     modifier: Modifier = Modifier,
+    /** F1: ids of messages restored from Room rather than freshly streamed. */
+    cachedMessageIds: Set<String> = emptySet(),
 ) {
     val clipboard = LocalClipboardManager.current
     var copiedMessageId by remember { mutableStateOf<String?>(null) }
@@ -263,6 +267,20 @@ fun ChidoriChatContent(
             onRepair = onRepair,
         )
 
+        if (cachedMessageIds.isNotEmpty()) {
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant,
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = stringResource(R.string.remote_chat_history_cached_banner, displayName),
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
+        }
+
         val listState = rememberLazyListState()
         val scrollTick = messages.lastOrNull()?.let { it.id to it.text.length } ?: ("" to 0)
         LaunchedEffect(messages.size, scrollTick) {
@@ -317,6 +335,14 @@ fun ChidoriChatContent(
                                 // bubble's rating/share action row.
                                 showActions = false,
                             )
+                            if (remote.id in cachedMessageIds) {
+                                Text(
+                                    text = stringResource(R.string.remote_chat_history_cached_label),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                                )
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

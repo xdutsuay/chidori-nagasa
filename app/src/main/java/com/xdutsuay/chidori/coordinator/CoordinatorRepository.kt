@@ -29,6 +29,11 @@ import com.xdutsuay.chidori.coordinator.pairing.PairingManagerImpl
 import com.xdutsuay.chidori.coordinator.pairing.PairingSecretKeys
 import com.xdutsuay.chidori.coordinator.pairing.RoomPairedInstanceStore
 import com.xdutsuay.chidori.coordinator.pairing.data.CoordinatorDatabase
+import com.xdutsuay.chidori.coordinator.pairing.data.DEFAULT_REMOTE_CHAT_SESSION_ID
+import com.xdutsuay.chidori.coordinator.pairing.data.REMOTE_CHAT_HISTORY_ROW_LIMIT
+import com.xdutsuay.chidori.coordinator.pairing.data.RemoteChatDao
+import com.xdutsuay.chidori.coordinator.pairing.data.toEntity
+import com.xdutsuay.chidori.coordinator.pairing.data.toRemoteChatMessage
 import com.xdutsuay.chidori.coordinator.transport.CoordinatorApi
 import com.xdutsuay.chidori.coordinator.transport.OkHttpCoordinatorApi
 import com.xdutsuay.chidori.secrets.AndroidKeystoreSecretStore
@@ -63,9 +68,14 @@ class CoordinatorRepository(context: Context) : CoordinatorMonitorSource {
      */
     private val secretStore: SecretStore = AndroidKeystoreSecretStore.create(appContext)
 
+    private val coordinatorDb: CoordinatorDatabase = CoordinatorDatabase.getInstance(appContext, secretStore)
+
     private val pairedInstanceStore: PairedInstanceStore = RoomPairedInstanceStore(
-        CoordinatorDatabase.getInstance(appContext, secretStore).pairedInstanceDao()
+        coordinatorDb.pairedInstanceDao()
     )
+
+    /** F1: phone-only durable remote chat cache, keyed per desktop (no wire change). */
+    private val remoteChatDao: RemoteChatDao = coordinatorDb.remoteChatDao()
 
     private val api: CoordinatorApi = OkHttpCoordinatorApi(
         authTokenProvider = { instanceId ->
@@ -213,6 +223,33 @@ class CoordinatorRepository(context: Context) : CoordinatorMonitorSource {
 
     suspend fun sendRemoteChatMessage(instanceId: InstanceId, text: String) =
         api.sendRemoteChatMessage(instanceId, text)
+
+    // F1: durable, phone-only chat history per desktop. The wire contract has
+    // no session_id yet, so [DEFAULT_REMOTE_CHAT_SESSION_ID] is the single
+    // stable local partition for one instance_id. Cached rows are marked
+    // "cached" by the UI and never presented as freshly delivered.
+
+    fun observeRemoteChatHistory(instanceId: InstanceId): Flow<List<RemoteChatMessage>> =
+        remoteChatDao.observeSession(instanceId.value, DEFAULT_REMOTE_CHAT_SESSION_ID)
+            .map { rows -> rows.map { it.toRemoteChatMessage() } }
+
+    suspend fun loadRemoteChatHistory(instanceId: InstanceId): List<RemoteChatMessage> =
+        remoteChatDao.getSession(instanceId.value, DEFAULT_REMOTE_CHAT_SESSION_ID)
+            .map { it.toRemoteChatMessage() }
+
+    /** Best-effort upsert by desktop message id, then caps old rows. */
+    suspend fun cacheRemoteChatMessage(instanceId: InstanceId, message: RemoteChatMessage) {
+        remoteChatDao.upsert(message.toEntity(instanceId.value))
+        remoteChatDao.trimOldest(
+            instanceId = instanceId.value,
+            sessionId = DEFAULT_REMOTE_CHAT_SESSION_ID,
+            keepCount = REMOTE_CHAT_HISTORY_ROW_LIMIT,
+        )
+    }
+
+    /** Explicit unpair cleanup: drops every cached session for [instanceId]. */
+    suspend fun clearRemoteChatHistory(instanceId: InstanceId) =
+        remoteChatDao.deleteForInstance(instanceId.value)
 
     fun observeConnectionState(instanceId: InstanceId): Flow<CoordinatorConnectionState> =
         api.observeConnectionState(instanceId)
