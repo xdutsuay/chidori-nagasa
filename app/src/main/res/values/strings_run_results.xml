@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="companion_run_result_notify_title">Notify on completed runs</string>
+    <string name="companion_run_result_notify_subtitle">Optional alerts when a desktop run finishes or fails</string>
+    <string name="companion_run_result_completed_title">%1$s · Run completed</string>
+    <string name="companion_run_result_failed_title">%1$s · Run failed</string>
+</resources>

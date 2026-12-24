@@ -80,6 +80,7 @@ class ChidoriFragment : Fragment() {
                 val monitorTabs by viewModel.monitorTabs.collectAsStateWithLifecycle()
                 val runInjectInput by viewModel.runInjectInput.collectAsStateWithLifecycle()
                 val runControlInProgress by viewModel.runControlInProgress.collectAsStateWithLifecycle()
+                val runEditsResult by viewModel.runEditsResult.collectAsStateWithLifecycle()
                 val chatUi by viewModel.chatUi.collectAsStateWithLifecycle()
                 val nodeOfferingFor by viewModel.nodeOfferingFor.collectAsStateWithLifecycle()
                 val nodeOfferError by viewModel.nodeOfferError.collectAsStateWithLifecycle()
@@ -111,6 +112,7 @@ class ChidoriFragment : Fragment() {
                     monitorSessionTabs = monitorTabs,
                     runInjectInput = runInjectInput,
                     runControlInProgress = runControlInProgress,
+                    runEditsResult = runEditsResult,
                     chatUi = chatUi,
                     onManualHostChanged = viewModel::onManualHostChanged,
                     onManualPortChanged = viewModel::onManualPortChanged,
@@ -146,6 +148,7 @@ class ChidoriFragment : Fragment() {
                     onRejectRunGate = viewModel::rejectRunGate,
                     onAcceptRunEdits = viewModel::acceptRunEdits,
                     onRejectRunEdits = viewModel::rejectRunEdits,
+                    onDismissRunEditsResult = viewModel::dismissRunEditsResult,
                     onOpenChat = viewModel::openChat,
                     onCloseChat = viewModel::closeChat,
                     onChatInputChanged = viewModel::onChatInputChanged,

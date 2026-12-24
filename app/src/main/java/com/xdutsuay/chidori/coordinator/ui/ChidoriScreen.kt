@@ -116,6 +116,7 @@ fun ChidoriScreen(
     monitorSessionTabs: List<MonitorSessionTab> = emptyList(),
     runInjectInput: String = "",
     runControlInProgress: Boolean = false,
+    runEditsResult: EditsResultSummary? = null,
     chatUi: ChatUiState = ChatUiState(),
     onManualHostChanged: (String) -> Unit,
     onManualPortChanged: (String) -> Unit,
@@ -151,6 +152,7 @@ fun ChidoriScreen(
     onRejectRunGate: () -> Unit = {},
     onAcceptRunEdits: () -> Unit = {},
     onRejectRunEdits: () -> Unit = {},
+    onDismissRunEditsResult: () -> Unit = {},
     onOpenChat: () -> Unit,
     onCloseChat: () -> Unit,
     onChatInputChanged: (String) -> Unit,
@@ -459,6 +461,7 @@ fun ChidoriDetailContent(modifier: Modifier = Modifier) {
     val monitorTabs by viewModel.monitorTabs.collectAsStateWithLifecycle()
     val runInjectInput by viewModel.runInjectInput.collectAsStateWithLifecycle()
     val runControlInProgress by viewModel.runControlInProgress.collectAsStateWithLifecycle()
+    val runEditsResult by viewModel.runEditsResult.collectAsStateWithLifecycle()
     val chatUi by viewModel.chatUi.collectAsStateWithLifecycle()
     val nodeOfferingFor by viewModel.nodeOfferingFor.collectAsStateWithLifecycle()
     val nodeOfferSupported by viewModel.nodeOfferSupported.collectAsStateWithLifecycle()
@@ -510,6 +513,8 @@ fun ChidoriDetailContent(modifier: Modifier = Modifier) {
             selectedRunDetail = monitorRunDetail,
             runInjectInput = runInjectInput,
             runControlInProgress = runControlInProgress,
+            runEditsResult = runEditsResult,
+            onDismissRunEditsResult = viewModel::dismissRunEditsResult,
             nodeOffering = nodeOfferingFor == monitored.instanceId,
             nodeOfferSupported = nodeOfferSupported,
             showBackHeader = true,

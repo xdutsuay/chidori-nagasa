@@ -96,6 +96,52 @@ internal object NeedsYouNotification {
         NotificationManagerCompat.from(context).notify(identity.notificationId, notification)
     }
 
+    /** Opt-in alert for a completed/failed run; distinct id so it never clobbers a needs_you alert. */
+    fun postRunResult(
+        context: Context,
+        instanceId: String,
+        displayName: String,
+        event: RunResultEvent,
+    ) {
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        ensureChannel(context)
+        val identity = needsYouNotificationIdentity(instanceId, "${event.runId}:result")
+        val launch = Intent(context, MainActivity::class.java).apply {
+            action = ACTION_OPEN_NEEDS_YOU
+            putExtra(EXTRA_NEEDS_YOU_INSTANCE_ID, instanceId)
+            putExtra(EXTRA_NEEDS_YOU_RUN_ID, event.runId)
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            context, identity.requestCode, launch,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val titleRes = when (event.kind) {
+            RunResultKind.COMPLETED -> R.string.companion_run_result_completed_title
+            RunResultKind.FAILED -> R.string.companion_run_result_failed_title
+        }
+        val title = context.getString(titleRes, displayName)
+        val body = event.reason.ifBlank { event.runId }
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setSubText(displayName)
+            .setGroup(identity.groupKey)
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .build()
+        NotificationManagerCompat.from(context).notify(identity.notificationId, notification)
+    }
+
     /**
      * Drops every posted needs_you alert for a desktop that was just
      * unpaired. Notification ids are per run, so the group is the only

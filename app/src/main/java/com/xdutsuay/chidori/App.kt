@@ -16,6 +16,7 @@ import com.xdutsuay.chidori.coordinator.notifications.NeedsYouBadgePoller
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouEventConsumer
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouNotification
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouOwnership
+import com.xdutsuay.chidori.coordinator.notifications.RunResultNotifications
 import com.xdutsuay.chidori.coordinator.ui.CompanionMonitorDriver
 import com.xdutsuay.chidori.coordinator.ui.CompanionSessions
 import com.xdutsuay.chidori.data.AppDatabase
@@ -170,6 +171,10 @@ class App : Application() {
             ownership = needsYouOwnership,
             poster = { instanceId, displayName, runId, reason ->
                 NeedsYouNotification.post(this, instanceId, displayName, runId, reason)
+            },
+            runResultsEnabled = { RunResultNotifications.isEnabled(this) },
+            resultPoster = { instanceId, displayName, event ->
+                NeedsYouNotification.postRunResult(this, instanceId, displayName, event)
             },
         )
         companionDriver = CompanionMonitorDriver(

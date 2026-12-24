@@ -1,5 +1,6 @@
 package com.xdutsuay.chidori.coordinator.ui
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,6 +19,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,16 +31,28 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import com.xdutsuay.chidori.R
 import com.xdutsuay.chidori.conversation.Message as ConversationMessage
 import com.xdutsuay.chidori.coordinator.model.CoordinatorConnectionState
 import com.xdutsuay.chidori.coordinator.model.RemoteChatMessage
+import kotlinx.coroutines.delay
+
+/** How long the in-app copy confirmation stays visible. */
+private const val COPY_CONFIRMATION_MILLIS = 2_000L
 
 /**
  * Remote chat surface (PRD.md §6.4) — routed through the paired desktop's
@@ -83,6 +97,14 @@ fun ChidoriChatContent(
     onRepair: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val clipboard = LocalClipboardManager.current
+    var copiedMessageId by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(copiedMessageId) {
+        if (copiedMessageId != null) {
+            delay(COPY_CONFIRMATION_MILLIS)
+            copiedMessageId = null
+        }
+    }
     Column(modifier = modifier.imePadding()) {
         if (showBackHeader) {
             Row(
@@ -119,6 +141,24 @@ fun ChidoriChatContent(
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
+            copiedMessageId?.let {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 8.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.chidori_chat_copied),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
+            }
             if (messages.isEmpty() && !awaitingReply) {
                 Text(
                     text = stringResource(R.string.chidori_chat_empty, displayName),
@@ -136,11 +176,37 @@ fun ChidoriChatContent(
                 ) {
                     items(messages, key = { it.id }) { remote ->
                         val msg = remember(remote) { remote.toConversationMessage() }
-                        com.xdutsuay.chidori.conversation.Message(
-                            msg = msg,
-                            isUserMe = remote.fromUser,
-                            showActions = !remote.fromUser,
-                        )
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            com.xdutsuay.chidori.conversation.Message(
+                                msg = msg,
+                                isUserMe = remote.fromUser,
+                                // A single 48dp copy action with an in-app
+                                // confirmation replaces the on-device chat
+                                // bubble's rating/share action row.
+                                showActions = false,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(remote.text))
+                                        copiedMessageId = remote.id
+                                    },
+                                    modifier = Modifier.size(48.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ContentCopy,
+                                        contentDescription = stringResource(R.string.chidori_chat_copy_message),
+                                        modifier = Modifier.size(18.dp),
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                    )
+                                }
+                            }
+                        }
                     }
                     if (awaitingReply) {
                         item(key = "awaiting-reply") {

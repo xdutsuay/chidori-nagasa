@@ -10,6 +10,7 @@ import app.cash.paparazzi.Paparazzi
 import com.android.ide.common.rendering.api.SessionParams
 import com.xdutsuay.chidori.coordinator.discovery.DiscoveryState
 import com.xdutsuay.chidori.coordinator.model.AgentMode
+import com.xdutsuay.chidori.coordinator.model.AgentRunDetail
 import com.xdutsuay.chidori.coordinator.model.AgentRunState
 import com.xdutsuay.chidori.coordinator.model.AgentRunSummary
 import com.xdutsuay.chidori.coordinator.model.CoordinatorStatus
@@ -18,6 +19,7 @@ import com.xdutsuay.chidori.coordinator.model.InstanceId
 import com.xdutsuay.chidori.coordinator.model.PairedInstance
 import com.xdutsuay.chidori.coordinator.model.PairingState
 import com.xdutsuay.chidori.coordinator.model.ProtocolVersion
+import com.xdutsuay.chidori.coordinator.model.RunPR
 import com.xdutsuay.chidori.coordinator.ui.ChidoriScreen
 import com.xdutsuay.chidori.coordinator.ui.CompanionLinkInfo
 import com.xdutsuay.chidori.coordinator.ui.CompanionLinkState
@@ -108,6 +110,7 @@ class ChidoriScreenSnapshots {
         monitored: PairedInstance? = null,
         monitorTabs: List<MonitorSessionTab> = emptyList(),
         monitorRuns: List<AgentRunSummary> = emptyList(),
+        monitorRunDetail: AgentRunDetail? = null,
         pairingSheet: PairingSheetState = PairingSheetState.Hidden,
         pairingInProgressFor: InstanceId? = null,
         darkTheme: Boolean = true,
@@ -131,7 +134,7 @@ class ChidoriScreenSnapshots {
                         monitoredInstance = monitored,
                         monitorStatus = if (monitored != null) CoordinatorStatus.RUNNING else null,
                         monitorRuns = monitorRuns,
-                        monitorRunDetail = null,
+                        monitorRunDetail = monitorRunDetail,
                         monitorSessionTabs = monitorTabs,
                         nodeOfferingForId = null,
                         nodeOfferSupported = nodeOfferSupported ?: (detail != null),
@@ -389,6 +392,40 @@ class ChidoriScreenSnapshots {
             ),
             activeId = workshop.instanceId.value,
             darkTheme = false,
+        )
+    }
+
+    /** Needs-you gate detail: reason, workflow/run ids, branch and PR context before approval. */
+    @Test
+    fun monitor_needsYouGateDetail() {
+        val gateRun = AgentRunSummary(
+            runId = "companion-run-42",
+            mode = AgentMode.AGENT,
+            startedAtEpochMillis = 0L,
+            state = AgentRunState.NEEDS_YOU,
+            currentStep = "Waiting on approval gate",
+            reason = "Awaiting approval before applying changes",
+            branch = "feat/kma-288",
+            pr = RunPR(
+                state = "open",
+                number = 42,
+                url = "https://example.com/org/repo/pull/42",
+                checksStatus = "pending",
+                checksUrl = "https://example.com/org/repo/pull/42/checks",
+            ),
+            workflowRunId = "wf-engine-7",
+        )
+        screen(
+            paired = listOf(studio),
+            links = emptyMap(),
+            monitored = studio,
+            monitorRuns = listOf(gateRun),
+            monitorRunDetail = AgentRunDetail(
+                summary = gateRun,
+                currentStep = "Waiting on approval gate",
+                logTail = listOf("step: resolved context", "step: paused for user approval"),
+            ),
+            discovered = emptyList(),
         )
     }
 }

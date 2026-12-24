@@ -296,6 +296,44 @@
     <string name="chidori_run_stop">Stop</string>
     <string name="chidori_run_inject_hint">Add a follow-up prompt to this session…</string>
     <string name="chidori_run_inject_send">Send to session</string>
+    <!-- Gate context, confirmation and local copy (P0-3 + P2-3) -->
+    <string name="chidori_run_gate_reason">Reason</string>
+    <string name="chidori_run_gate_step">Step</string>
+    <string name="chidori_run_gate_workflow_id">Workflow run</string>
+    <string name="chidori_run_gate_run_id">Run ID</string>
+    <string name="chidori_run_gate_branch">Branch</string>
+    <string name="chidori_run_gate_pr">PR</string>
+    <string name="chidori_run_gate_pr_url">PR URL</string>
+    <string name="chidori_run_gate_checks">Checks</string>
+    <string name="chidori_run_gate_checks_url">Checks URL</string>
+    <string name="chidori_run_gate_context_title">What you are deciding on</string>
+    <string name="chidori_run_gate_context_line">%1$s: %2$s</string>
+    <string name="chidori_run_log_tail">Log tail</string>
+    <string name="chidori_run_edits_unavailable">Proposed edit details aren\'t available yet, so no diff can be shown here.</string>
+    <string name="chidori_run_confirm_approve_title">Approve this workflow gate?</string>
+    <string name="chidori_run_confirm_reject_title">Reject this workflow gate?</string>
+    <string name="chidori_run_confirm_accept_edits_title">Accept proposed edits?</string>
+    <string name="chidori_run_confirm_reject_edits_title">Reject proposed edits?</string>
+    <string name="chidori_run_confirm_approve_body">This sends approval to %1$s and lets the paused run continue.</string>
+    <string name="chidori_run_confirm_reject_body">This sends a rejection to %1$s; the paused run will not resume.</string>
+    <string name="chidori_run_confirm_accept_edits_body">This acknowledges the proposed edits on %1$s and reports which paths applied.</string>
+    <string name="chidori_run_confirm_reject_edits_body">This tells %1$s to drop the proposed edits without applying them.</string>
+    <string name="chidori_run_edits_result_empty">Edits acknowledged — no edit details were available to apply.</string>
+    <string name="chidori_run_edits_failed_paths">Failed: %1$s</string>
+    <plurals name="chidori_run_edits_applied">
+        <item quantity="one">Applied %d</item>
+        <item quantity="other">Applied %d</item>
+    </plurals>
+    <plurals name="chidori_run_edits_failed">
+        <item quantity="one">%d failed</item>
+        <item quantity="other">%d failed</item>
+    </plurals>
+    <string name="chidori_run_copy">Copy run details</string>
+    <string name="chidori_copy_branch">Copy branch</string>
+    <string name="chidori_copy_pr_url">Copy PR URL</string>
+    <string name="chidori_copy_run_id">Copy run ID</string>
+    <string name="chidori_copy_workflow_run_id">Copy workflow run ID</string>
+    <string name="chidori_run_copied">Copied %1$s to clipboard</string>
     <!-- Remote chat (PRD.md §6.4) -->
     <string name="chidori_chat_open">Chat through this desktop</string>
     <string name="chidori_chat_action">Chat</string>
@@ -433,6 +471,8 @@
     <string name="chidori_chat_reconnecting">Reconnecting… (attempt %1$d)</string>
     <string name="chidori_chat_auth_lost">Pairing expired or revoked — re-pair to chat through %1$s</string>
     <string name="chidori_chat_update_required">Update required: this app doesn\'t support the desktop\'s protocol version.</string>
+    <string name="chidori_chat_copy_message">Copy message</string>
+    <string name="chidori_chat_copied">Copied to clipboard</string>
     <string name="privacy_policy_effective_date">Effective Date: June 2, 2026</string>
     <string name="privacy_policy_intro">Welcome to chidori-nagasa! We are committed to maintaining the trust and confidence of everyone who uses this app. This Privacy Policy explains what the app does and does not collect, how your conversations stay on your device, and the few cases — such as the optional web tools or a connected chidori desktop instance — where information leaves your device, so you always know what to expect.</string>
     <string name="privacy_policy_s1_title">1. No Personal Information Collection</string>

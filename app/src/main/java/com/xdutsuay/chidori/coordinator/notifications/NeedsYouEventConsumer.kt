@@ -8,6 +8,11 @@ internal fun interface NeedsYouNotificationPoster {
     fun post(instanceId: String, displayName: String, runId: String, reason: String)
 }
 
+/** Posts an opt-in completed/failed run result alert. */
+internal fun interface RunResultNotificationPoster {
+    fun post(instanceId: String, displayName: String, event: RunResultEvent)
+}
+
 /**
  * One consumer for `GET /notifications` shared by the monitor driver and the
  * badge poller (plan §4.2 rule 9 / §5.4). Only the current owner calls it for a
@@ -23,6 +28,8 @@ internal fun interface NeedsYouNotificationPoster {
 internal class NeedsYouEventConsumer(
     private val ownership: NeedsYouOwnership,
     private val poster: NeedsYouNotificationPoster,
+    private val runResultsEnabled: () -> Boolean = { false },
+    private val resultPoster: RunResultNotificationPoster? = null,
 ) {
     suspend fun poll(
         coordinator: CoordinatorMonitorSource,
@@ -41,6 +48,12 @@ internal class NeedsYouEventConsumer(
             poster.post(id, instance.displayName, runId, reason)
         }
         if (dispatched > 0) NeedsYouBadgeStore.bump(id, dispatched)
+        // Opt-in completed/failed alerts from the same page; no extra poll.
+        if (runResultsEnabled() && resultPoster != null) {
+            dispatchRunResults(fresh) { result ->
+                resultPoster.post(id, instance.displayName, result)
+            }
+        }
         return dispatched
     }
 }

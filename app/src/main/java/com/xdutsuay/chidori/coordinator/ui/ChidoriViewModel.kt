@@ -196,6 +196,10 @@ class ChidoriViewModel(
     private val _runControlInProgress = MutableStateFlow(false)
     val runControlInProgress: StateFlow<Boolean> = _runControlInProgress.asStateFlow()
 
+    /** Result of the last accept-edits call (P0-3), shown in the monitor until dismissed. */
+    private val _runEditsResult = MutableStateFlow<EditsResultSummary?>(null)
+    val runEditsResult: StateFlow<EditsResultSummary?> = _runEditsResult.asStateFlow()
+
     init {
         viewModelScope.launch {
             coordinatorRepository.observeDiscoveryState()
@@ -877,6 +881,7 @@ class ChidoriViewModel(
         } else {
             savedStateHandle.remove<String>(KEY_MONITORED_INSTANCE_ID)
             _runInjectInput.value = ""
+            _runEditsResult.value = null
         }
     }
 
@@ -1086,12 +1091,17 @@ class ChidoriViewModel(
     /**
      * Accept a proposed edit set for the open run (KMA-288). Companion detail
      * does not yet carry the edit list, so this posts an empty ApplyEditsRequest
-     * (desktop applies nothing) until the wire grows an edits payload — still
-     * exercises the authenticated accept route from the phone.
+     * (desktop applies no fabricated edits) and surfaces the response's
+     * `applied` / `failed` lists in [runEditsResult] instead of discarding them.
      */
     fun acceptRunEdits() {
         runGateAction { instanceId, runId ->
-            coordinatorRepository.acceptRunEdits(instanceId, runId, ApplyEditsRequest(edits = emptyList()))
+            val result = coordinatorRepository.acceptRunEdits(
+                instanceId,
+                runId,
+                ApplyEditsRequest(edits = emptyList()),
+            )
+            _runEditsResult.value = summarizeApplyEdits(result)
         }
     }
 
@@ -1102,7 +1112,11 @@ class ChidoriViewModel(
         }
     }
 
-    private fun runGateAction(block: suspend (InstanceId, String) -> Unit) {
+    fun dismissRunEditsResult() {
+        _runEditsResult.value = null
+    }
+
+    private fun <T> runGateAction(block: suspend (InstanceId, String) -> T) {
         val session = companionSessions.visibleSession() ?: return
         val instanceId = session.instance.instanceId
         val runId = session.detailRunId ?: return
