@@ -18,6 +18,7 @@ import com.xdutsuay.chidori.coordinator.model.PairedInstance
 import com.xdutsuay.chidori.coordinator.model.PairingState
 import com.xdutsuay.chidori.coordinator.model.ProtocolVersion
 import com.xdutsuay.chidori.coordinator.model.resolveActiveDesktop
+import com.xdutsuay.chidori.coordinator.notifications.CompanionWidgetUpdater
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouBadgeStore
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouNotification
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouPendingHold
@@ -239,6 +240,9 @@ class ChidoriViewModel(
             coordinatorRepository.observePairedInstances()
                 .collect { list ->
                     _pairedInstances.value = list
+                    CompanionWidgetUpdater.setDesktopNames(
+                        list.associate { it.instanceId.value to it.displayName },
+                    )
                     refreshPairedEndpoints(_discoveredInstances.value)
                     syncDesktopDetail(list)
                     syncChatSessions(list)
@@ -598,6 +602,7 @@ class ChidoriViewModel(
         }
         clearNodeOffering(instanceId)
         NeedsYouBadgeStore.remove(id)
+        CompanionWidgetUpdater.refresh(getApplication())
         NeedsYouPendingHold.discardFor(id)
         // Posted alerts for this desktop would otherwise outlive the pairing
         // (their deep link now leads nowhere).

@@ -10,11 +10,12 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.navigation.fragment.NavHostFragment
-import com.xdutsuay.chidori.coordinator.pairing.PairingLinkPendingHold
+import com.xdutsuay.chidori.coordinator.notifications.ACTION_OPEN_NEEDS_YOU
 import com.xdutsuay.chidori.coordinator.notifications.EXTRA_NEEDS_YOU_INSTANCE_ID
 import com.xdutsuay.chidori.coordinator.notifications.EXTRA_NEEDS_YOU_RUN_ID
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouPendingHold
 import com.xdutsuay.chidori.coordinator.notifications.parseNeedsYouDeepLink
+import com.xdutsuay.chidori.coordinator.pairing.PairingLinkPendingHold
 import com.xdutsuay.chidori.storage.StorageDocuments
 
 class MainActivity : AppCompatActivity() {
@@ -72,6 +73,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.content_main)
         handlePairingLinkIntent(intent)
         handleNeedsYouIntent(intent)
+        handleNeedsYouInboxIntent(intent)
         handleComputerDeepLink(intent)
         handleLibraryDeepLink(intent)
     }
@@ -81,6 +83,7 @@ class MainActivity : AppCompatActivity() {
         setIntent(intent)
         handlePairingLinkIntent(intent)
         handleNeedsYouIntent(intent)
+        handleNeedsYouInboxIntent(intent)
         handleComputerDeepLink(intent)
         handleLibraryDeepLink(intent)
     }
@@ -183,6 +186,31 @@ class MainActivity : AppCompatActivity() {
             window.decorView.post {
                 if (nav.currentDestination?.id != R.id.nav_chidori) {
                     runCatching { nav.navigate(R.id.nav_chidori) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Home-screen widget tap: [ACTION_OPEN_NEEDS_YOU] without a run id opens
+     * the Needs-you inbox (a notification tap carries instance + run ids and
+     * is handled by [handleNeedsYouIntent]). The optional instance-id extra is
+     * consumed here so no stale deep link survives a later MAIN recreation.
+     */
+    private fun handleNeedsYouInboxIntent(intent: Intent?) {
+        if (intent == null || intent.action != ACTION_OPEN_NEEDS_YOU) return
+        if (!intent.getStringExtra(EXTRA_NEEDS_YOU_RUN_ID).isNullOrBlank()) return
+        intent.action = Intent.ACTION_MAIN
+        intent.removeExtra(EXTRA_NEEDS_YOU_INSTANCE_ID)
+
+        val navHost = supportFragmentManager
+            .findFragmentById(R.id.nav_host_fragment) as? NavHostFragment
+            ?: return
+        val nav = navHost.navController
+        if (nav.currentDestination?.id != R.id.nav_needs_you) {
+            window.decorView.post {
+                if (nav.currentDestination?.id != R.id.nav_needs_you) {
+                    runCatching { nav.navigate(R.id.nav_needs_you) }
                 }
             }
         }

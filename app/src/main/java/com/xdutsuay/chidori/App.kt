@@ -12,6 +12,7 @@ import com.xdutsuay.chidori.cloud.CloudProviderRepository
 import com.xdutsuay.chidori.cloud.EncryptedCloudKeyStore
 import com.xdutsuay.chidori.computer.desktop.LocalDesktopBridge
 import com.xdutsuay.chidori.coordinator.CoordinatorRepository
+import com.xdutsuay.chidori.coordinator.notifications.CompanionWidgetUpdater
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouBadgePoller
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouEventConsumer
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouNotification
@@ -177,6 +178,7 @@ class App : Application() {
                 NeedsYouNotification.postRunResult(this, instanceId, displayName, event)
             },
         )
+        CompanionWidgetUpdater.install(this)
         companionDriver = CompanionMonitorDriver(
             coordinator = coordinatorRepository,
             sessions = companionSessions,
@@ -184,6 +186,7 @@ class App : Application() {
             events = needsYouEvents,
             scope = appScope,
             isAppInForeground = { isAppInForeground },
+            widgetContext = this,
         ).also { it.start() }
         needsYouBadgePoller = NeedsYouBadgePoller(
             coordinator = coordinatorRepository,
@@ -191,6 +194,7 @@ class App : Application() {
             events = needsYouEvents,
             scope = appScope,
             isAppInForeground = { isAppInForeground },
+            widgetContext = this,
         ).also { it.start() }
     }
 }

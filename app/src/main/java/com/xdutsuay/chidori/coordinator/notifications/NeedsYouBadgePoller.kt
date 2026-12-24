@@ -1,5 +1,6 @@
 package com.xdutsuay.chidori.coordinator.notifications
 
+import android.content.Context
 import com.xdutsuay.chidori.coordinator.CoordinatorMonitorSource
 import com.xdutsuay.chidori.coordinator.model.AgentRunState
 import com.xdutsuay.chidori.coordinator.model.PairedInstance
@@ -36,6 +37,8 @@ internal class NeedsYouBadgePoller(
     private val isAppInForeground: () -> Boolean,
     private val pollMs: Long = DEFAULT_POLL_MS,
     private val nowMillis: () -> Long = System::currentTimeMillis,
+    /** Optional app context for widget refreshes; null in JVM unit tests. */
+    private val widgetContext: Context? = null,
 ) {
     private var job: Job? = null
     private var wake: Channel<Unit>? = null
@@ -102,6 +105,7 @@ internal class NeedsYouBadgePoller(
         // has emitted: that would wipe an active monitor's ownership claim.
         if (pairedKnown) {
             NeedsYouBadgeStore.retainOnly(ids)
+            CompanionWidgetUpdater.refresh(widgetContext)
             state.backoff.retainOnly(ids)
             state.nextPollAt.keys.retainAll(ids)
             state.caughtUp.retainAll(ids)
@@ -171,10 +175,12 @@ internal class NeedsYouBadgePoller(
                     id,
                     runs.count { it.state == AgentRunState.NEEDS_YOU },
                 )
+                CompanionWidgetUpdater.refresh(widgetContext)
                 state.nextPollAt[id] = now + state.backoff.onSuccess(id)
             }.onFailure {
                 // Keep the last known count visible, marked stale.
                 NeedsYouBadgeStore.markStale(id)
+                CompanionWidgetUpdater.refresh(widgetContext)
                 state.nextPollAt[id] = now + state.backoff.onFailure(id)
             }
         }

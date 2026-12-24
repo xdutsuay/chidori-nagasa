@@ -1,10 +1,12 @@
 package com.xdutsuay.chidori.coordinator.ui
 
+import android.content.Context
 import com.xdutsuay.chidori.coordinator.CoordinatorMonitorSource
 import com.xdutsuay.chidori.coordinator.model.AgentRunState
 import com.xdutsuay.chidori.coordinator.model.AgentRunSummary
 import com.xdutsuay.chidori.coordinator.model.CoordinatorStatus
 import com.xdutsuay.chidori.coordinator.model.InstanceId
+import com.xdutsuay.chidori.coordinator.notifications.CompanionWidgetUpdater
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouBadgeStore
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouEventConsumer
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouOwnership
@@ -41,6 +43,8 @@ internal class CompanionMonitorDriver(
     private val events: NeedsYouEventConsumer,
     private val scope: CoroutineScope,
     private val isAppInForeground: () -> Boolean,
+    /** Optional app context for widget refreshes; null in JVM unit tests. */
+    private val widgetContext: Context? = null,
 ) {
     private val _foreground = MutableStateFlow(isAppInForeground())
     val foreground: StateFlow<Boolean> = _foreground.asStateFlow()
@@ -289,6 +293,7 @@ internal class CompanionMonitorDriver(
                         instanceId.value,
                         runs.count { it.state == AgentRunState.NEEDS_YOU },
                     )
+                    CompanionWidgetUpdater.refresh(widgetContext)
                     val fromList = runningStepsFromRuns(runs)
                     session.runningSteps.value = fromList
                     refreshRunningSteps(session, runs.filter { it.currentStep.isNullOrBlank() })

@@ -47,7 +47,11 @@ internal class NeedsYouEventConsumer(
         val dispatched = dispatchNeedsYou(fresh) { runId, reason ->
             poster.post(id, instance.displayName, runId, reason)
         }
-        if (dispatched > 0) NeedsYouBadgeStore.bump(id, dispatched)
+        if (dispatched > 0) {
+            NeedsYouBadgeStore.bump(id, dispatched)
+            // Uses the installed app context in production; no-op in JVM tests.
+            CompanionWidgetUpdater.refresh(null)
+        }
         // Opt-in completed/failed alerts from the same page; no extra poll.
         if (runResultsEnabled() && resultPoster != null) {
             dispatchRunResults(fresh) { result ->

@@ -149,6 +149,21 @@
             android:name="com.xdutsuay.chidori.computer.api.ApiApprovalReceiver"
             android:exported="false" />
 
+        <!-- Phone home-screen widget: needs-you count + quick open to the
+             Needs-you inbox (COMPANION-FEATURE-GAPS.md §4 P2-2). Exported so the
+             home-screen appwidget host can send APPWIDGET_UPDATE. -->
+        <receiver
+            android:name="com.xdutsuay.chidori.coordinator.notifications.CompanionWidgetProvider"
+            android:exported="true"
+            android:label="@string/companion_widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/companion_widget_info" />
+        </receiver>
+
         <!-- Image sharing for vision input: exposes copied chat images to the
              system photo picker / share targets via a content:// URI. -->
         <provider
