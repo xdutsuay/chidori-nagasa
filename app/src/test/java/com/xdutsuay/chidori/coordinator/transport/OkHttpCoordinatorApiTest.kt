@@ -95,6 +95,44 @@ class OkHttpCoordinatorApiTest {
         assertTrue((result as PairingOutcome.Failure).reason.contains("500"))
     }
 
+    @Test
+    fun `beginPairing parses pairing_code_hint from the response`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("""{"pairing_code_hint":"Shown on desktop, phone must ask user to confirm"}"""),
+        )
+
+        val result = api.beginPairing(instanceId, server.hostName, server.port)
+
+        assertTrue(result is PairingOutcome.Success)
+        assertEquals(
+            "Shown on desktop, phone must ask user to confirm",
+            (result as PairingOutcome.Success).pairingCodeHint,
+        )
+    }
+
+    @Test
+    fun `beginPairing tolerates an empty or malformed body without a hint`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("not json"))
+
+        val empty = api.beginPairing(instanceId, server.hostName, server.port)
+        val malformed = api.beginPairing(instanceId, server.hostName, server.port)
+
+        assertNull((empty as PairingOutcome.Success).pairingCodeHint)
+        assertNull((malformed as PairingOutcome.Success).pairingCodeHint)
+    }
+
+    @Test
+    fun `parsePairingCodeHint ignores missing blank and non-string hints`() {
+        assertNull(parsePairingCodeHint(null))
+        assertNull(parsePairingCodeHint("{}"))
+        assertNull(parsePairingCodeHint("""{"pairing_code_hint":"   "}"""))
+        assertNull(parsePairingCodeHint("broken"))
+        assertEquals("Check Settings", parsePairingCodeHint("""{"pairing_code_hint":" Check Settings "}"""))
+    }
+
     // ---- confirmPairing ----------------------------------------------------
 
     @Test

@@ -26,6 +26,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -43,12 +44,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -62,6 +69,7 @@ import com.xdutsuay.chidori.coordinator.model.CoordinatorStatus
 import com.xdutsuay.chidori.coordinator.model.DiscoveredInstance
 import com.xdutsuay.chidori.coordinator.model.InstanceId
 import com.xdutsuay.chidori.coordinator.model.PairedInstance
+import com.xdutsuay.chidori.coordinator.model.PairingState
 import kotlinx.coroutines.delay
 
 /** How long the "paired with X" confirmation stays before dismissing itself. */
@@ -81,14 +89,12 @@ fun ChidoriScreen(
     discoveredInstances: List<DiscoveredInstance>,
     pairedInstances: List<PairedInstance>,
     pairingInProgressFor: InstanceId?,
-    pairingCodeEntryFor: InstanceId?,
     lastPairingError: String?,
     linkStates: Map<String, CompanionLinkInfo> = emptyMap(),
     activeDesktopId: String? = null,
     desktopDetail: PairedInstance? = null,
     discoveryState: DiscoveryState = DiscoveryState.IDLE,
-    pairingConfirmInProgress: Boolean = false,
-    pairingCodeError: String? = null,
+    pairingSheet: PairingSheetState = PairingSheetState.Hidden,
     pairingSuccessMessage: String? = null,
     unpairConfirmFor: InstanceId? = null,
     manualHost: String,
@@ -111,7 +117,9 @@ fun ChidoriScreen(
     onBeginPairing: (DiscoveredInstance) -> Unit,
     onBeginManualPairing: () -> Unit,
     onConfirmPairingCode: (InstanceId, String) -> Unit,
-    onDismissPairingCodeEntry: () -> Unit,
+    onDismissPairingSheet: () -> Unit = {},
+    onCancelPairing: (InstanceId) -> Unit = {},
+    onResumePairing: (PairedInstance) -> Unit = {},
     onDismissPairingSuccess: () -> Unit = {},
     onUnpair: (InstanceId) -> Unit,
     onDismissUnpairConfirm: () -> Unit = {},
@@ -158,6 +166,12 @@ fun ChidoriScreen(
     BackHandler(
         enabled = monitoredInstance == null && desktopDetail != null && !chatUi.isOpen,
         onBack = onDesktopDetailClose,
+    )
+    // The staged pairing sheet owns back while it is open (registered last so
+    // it takes precedence over monitor/detail/chat handlers).
+    BackHandler(
+        enabled = pairingSheet is PairingSheetState.Active,
+        onBack = onDismissPairingSheet,
     )
     // Monitor chips: never offer a fourth session (plan §2.5's cap).
     val openableMonitorDesktops = if (monitorSessionTabs.size >= MAX_MONITOR_SESSIONS) {
@@ -266,6 +280,12 @@ fun ChidoriScreen(
                 link = linkStates[desktopDetail.instanceId.value],
                 isActive = desktopDetail.instanceId.value == activeDesktopId,
                 isPairing = pairingInProgressFor == desktopDetail.instanceId,
+                recovery = pairingRecoveryFor(
+                    desktopDetail,
+                    (pairingSheet as? PairingSheetState.Active)?.target?.instanceId,
+                ),
+                onResumePairing = { onResumePairing(desktopDetail) },
+                onCancelPairing = { onCancelPairing(desktopDetail.instanceId) },
                 nodeOffering = nodeOfferingForId == desktopDetail.instanceId.value,
                 nodeOfferSupported = nodeOfferSupported,
                 nowEpochMillis = System.currentTimeMillis(),
@@ -285,6 +305,7 @@ fun ChidoriScreen(
                 activeDesktopId = activeDesktopId,
                 discoveryState = discoveryState,
                 pairingInProgressFor = pairingInProgressFor,
+                pairingSheet = pairingSheet,
                 pairingSuccessMessage = pairingSuccessMessage,
                 manualHost = manualHost,
                 manualPort = manualPort,
@@ -292,6 +313,8 @@ fun ChidoriScreen(
                 onManualPortChanged = onManualPortChanged,
                 onBeginPairing = onBeginPairing,
                 onBeginManualPairing = onBeginManualPairing,
+                onResumePairing = onResumePairing,
+                onCancelPairing = onCancelPairing,
                 onDismissPairingSuccess = onDismissPairingSuccess,
                 onSetActiveDesktop = onSetActiveDesktop,
                 onReconnectLink = onReconnectLink,
@@ -308,11 +331,10 @@ fun ChidoriScreen(
         unpairConfirmFor = unpairConfirmFor,
         onDismissUnpairConfirm = onDismissUnpairConfirm,
         onConfirmUnpair = onConfirmUnpair,
-        pairingCodeEntryFor = pairingCodeEntryFor,
-        pairingConfirmInProgress = pairingConfirmInProgress,
-        pairingCodeError = pairingCodeError,
+        pairingSheet = pairingSheet,
         onConfirmPairingCode = onConfirmPairingCode,
-        onDismissPairingCodeEntry = onDismissPairingCodeEntry,
+        onDismissPairingSheet = onDismissPairingSheet,
+        onCancelPairing = onCancelPairing,
         nodeOfferError = nodeOfferError,
         onDismissNodeOfferError = onDismissNodeOfferError,
     )
@@ -320,8 +342,8 @@ fun ChidoriScreen(
 
 /**
  * The modal layer shared by the phone screen and the tablet detail pane:
- * pairing failures, unpair confirmation, code entry and node-offer errors
- * render on every surface (hub, desktop detail, monitor), not only the hub.
+ * pairing failures, unpair confirmation, the staged pairing sheet and
+ * node-offer errors render on every surface (hub, desktop detail, monitor).
  */
 @Composable
 private fun ChidoriDialogs(
@@ -331,11 +353,10 @@ private fun ChidoriDialogs(
     unpairConfirmFor: InstanceId?,
     onDismissUnpairConfirm: () -> Unit,
     onConfirmUnpair: () -> Unit,
-    pairingCodeEntryFor: InstanceId?,
-    pairingConfirmInProgress: Boolean,
-    pairingCodeError: String?,
+    pairingSheet: PairingSheetState,
     onConfirmPairingCode: (InstanceId, String) -> Unit,
-    onDismissPairingCodeEntry: () -> Unit,
+    onDismissPairingSheet: () -> Unit,
+    onCancelPairing: (InstanceId) -> Unit,
     nodeOfferError: String?,
     onDismissNodeOfferError: () -> Unit,
 ) {
@@ -356,12 +377,12 @@ private fun ChidoriDialogs(
             onConfirm = onConfirmUnpair,
         )
     }
-    pairingCodeEntryFor?.let { instanceId ->
-        PairingCodeDialog(
-            confirmInProgress = pairingConfirmInProgress,
-            errorText = pairingCodeError,
-            onConfirm = { code -> onConfirmPairingCode(instanceId, code) },
-            onDismiss = onDismissPairingCodeEntry,
+    (pairingSheet as? PairingSheetState.Active)?.let { sheet ->
+        PairingSheetDialog(
+            sheet = sheet,
+            onConfirm = { code -> onConfirmPairingCode(sheet.target.instanceId, code) },
+            onDismiss = onDismissPairingSheet,
+            onCancel = { onCancelPairing(sheet.target.instanceId) },
         )
     }
     nodeOfferError?.let { err ->
@@ -413,14 +434,12 @@ fun ChidoriDetailContent(modifier: Modifier = Modifier) {
     val manualHost by viewModel.manualHost.collectAsStateWithLifecycle()
     val manualPort by viewModel.manualPort.collectAsStateWithLifecycle()
     val pairingInProgressFor by viewModel.pairingInProgressFor.collectAsStateWithLifecycle()
-    val pairingCodeEntryFor by viewModel.pairingCodeEntryFor.collectAsStateWithLifecycle()
+    val pairingSheet by viewModel.pairingSheet.collectAsStateWithLifecycle()
     val lastPairingError by viewModel.lastPairingError.collectAsStateWithLifecycle()
     val linkStates by viewModel.linkStates.collectAsStateWithLifecycle()
     val activeDesktop by viewModel.activeDesktop.collectAsStateWithLifecycle()
     val desktopDetail by viewModel.desktopDetail.collectAsStateWithLifecycle()
     val discoveryState by viewModel.discoveryState.collectAsStateWithLifecycle()
-    val pairingConfirmInProgress by viewModel.pairingConfirmInProgress.collectAsStateWithLifecycle()
-    val pairingCodeError by viewModel.pairingCodeError.collectAsStateWithLifecycle()
     val pairingSuccessMessage by viewModel.pairingSuccessMessage.collectAsStateWithLifecycle()
     val unpairConfirmFor by viewModel.unpairConfirmFor.collectAsStateWithLifecycle()
     val monitoredInstance by viewModel.monitoredInstance.collectAsStateWithLifecycle()
@@ -445,6 +464,10 @@ fun ChidoriDetailContent(modifier: Modifier = Modifier) {
     BackHandler(
         enabled = monitoredInstance == null && desktopDetail != null && !chatUi.isOpen,
         onBack = viewModel::closeDesktopDetail,
+    )
+    BackHandler(
+        enabled = pairingSheet is PairingSheetState.Active,
+        onBack = viewModel::dismissPairingSheet,
     )
 
     val monitored = monitoredInstance
@@ -516,6 +539,12 @@ fun ChidoriDetailContent(modifier: Modifier = Modifier) {
             link = linkStates[detail.instanceId.value],
             isActive = detail.instanceId == activeDesktop?.instanceId,
             isPairing = pairingInProgressFor == detail.instanceId,
+            recovery = pairingRecoveryFor(
+                detail,
+                (pairingSheet as? PairingSheetState.Active)?.target?.instanceId,
+            ),
+            onResumePairing = { viewModel.resumePairing(detail) },
+            onCancelPairing = { viewModel.cancelPairing(detail.instanceId) },
             nodeOffering = nodeOfferingFor == detail.instanceId,
             nodeOfferSupported = nodeOfferSupported,
             nowEpochMillis = System.currentTimeMillis(),
@@ -537,6 +566,7 @@ fun ChidoriDetailContent(modifier: Modifier = Modifier) {
             activeDesktopId = activeDesktop?.instanceId?.value,
             discoveryState = discoveryState,
             pairingInProgressFor = pairingInProgressFor,
+            pairingSheet = pairingSheet,
             pairingSuccessMessage = pairingSuccessMessage,
             manualHost = manualHost,
             manualPort = manualPort,
@@ -544,6 +574,8 @@ fun ChidoriDetailContent(modifier: Modifier = Modifier) {
             onManualPortChanged = viewModel::onManualPortChanged,
             onBeginPairing = viewModel::beginPairing,
             onBeginManualPairing = viewModel::beginManualPairing,
+            onResumePairing = viewModel::resumePairing,
+            onCancelPairing = viewModel::cancelPairing,
             onDismissPairingSuccess = viewModel::dismissPairingSuccess,
             onSetActiveDesktop = viewModel::setActiveDesktop,
             onReconnectLink = viewModel::reconnectLink,
@@ -559,11 +591,10 @@ fun ChidoriDetailContent(modifier: Modifier = Modifier) {
         unpairConfirmFor = unpairConfirmFor,
         onDismissUnpairConfirm = viewModel::dismissUnpairConfirm,
         onConfirmUnpair = viewModel::confirmUnpair,
-        pairingCodeEntryFor = pairingCodeEntryFor,
-        pairingConfirmInProgress = pairingConfirmInProgress,
-        pairingCodeError = pairingCodeError,
+        pairingSheet = pairingSheet,
         onConfirmPairingCode = viewModel::confirmPairingCode,
-        onDismissPairingCodeEntry = viewModel::dismissPairingCodeEntry,
+        onDismissPairingSheet = viewModel::dismissPairingSheet,
+        onCancelPairing = viewModel::cancelPairing,
         nodeOfferError = nodeOfferError,
         onDismissNodeOfferError = viewModel::dismissNodeOfferError,
     )
@@ -577,6 +608,7 @@ private fun ChidoriBody(
     activeDesktopId: String?,
     discoveryState: DiscoveryState,
     pairingInProgressFor: InstanceId?,
+    pairingSheet: PairingSheetState,
     pairingSuccessMessage: String?,
     manualHost: String,
     manualPort: String,
@@ -584,6 +616,8 @@ private fun ChidoriBody(
     onManualPortChanged: (String) -> Unit,
     onBeginPairing: (DiscoveredInstance) -> Unit,
     onBeginManualPairing: () -> Unit,
+    onResumePairing: (PairedInstance) -> Unit,
+    onCancelPairing: (InstanceId) -> Unit,
     onDismissPairingSuccess: () -> Unit,
     onSetActiveDesktop: (PairedInstance) -> Unit,
     onReconnectLink: (PairedInstance) -> Unit,
@@ -600,6 +634,8 @@ private fun ChidoriBody(
     val nearby = discoveredInstances.filter { discovered ->
         pairedInstances.none { it.instanceId == discovered.instanceId }
     }
+    val activePairingFor = (pairingSheet as? PairingSheetState.Active)?.target?.instanceId
+    val recoverablePairings = pairedInstances.filter { pairingRecoveryFor(it, activePairingFor).isAvailable }
     val nowEpochMillis = System.currentTimeMillis()
 
     Column(
@@ -644,6 +680,47 @@ private fun ChidoriBody(
             }
         }
 
+        // PAIRING_IN_PROGRESS rows left by a dismissed sheet or an app
+        // restart used to be a dead end with only Unpair. Both recovery
+        // paths use existing wire endpoints only (S2).
+        recoverablePairings.forEach { unfinished ->
+            val recovery = pairingRecoveryFor(unfinished, activePairingFor)
+            Spacer(Modifier.height(8.dp))
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = stringResource(
+                            R.string.chidori_pairing_resume_title,
+                            unfinished.displayName,
+                        ),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        text = stringResource(R.string.chidori_pairing_resume_body),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row {
+                        if (recovery.canResume) {
+                            TextButton(onClick = { onResumePairing(unfinished) }) {
+                                Text(stringResource(R.string.chidori_pairing_resume_action))
+                            }
+                        }
+                        if (recovery.canCancel) {
+                            TextButton(onClick = { onCancelPairing(unfinished.instanceId) }) {
+                                Text(stringResource(R.string.chidori_pairing_cancel_action))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         Spacer(Modifier.height(24.dp))
 
         Text(
@@ -666,7 +743,8 @@ private fun ChidoriBody(
                     paired = paired,
                     link = linkStates[paired.instanceId.value],
                     isActive = paired.instanceId.value == activeDesktopId,
-                    isPairing = pairingInProgressFor == paired.instanceId,
+                    isPairing = pairingInProgressFor == paired.instanceId ||
+                        paired.pairingState == PairingState.PAIRING_IN_PROGRESS,
                     nowEpochMillis = nowEpochMillis,
                     onClick = { onPairedInstanceClick(paired) },
                     onSelectActive = { onSetActiveDesktop(paired) },
@@ -745,10 +823,9 @@ private fun ChidoriBody(
         }
         Spacer(Modifier.height(8.dp))
         Button(
-            // The code-entry dialog opens off pairingCodeEntryFor once
-            // /pairing/begin actually succeeds — same as discovered
-            // pairing — so a failed begin can't strand a dialog whose
-            // codes can never match.
+            // The staged sheet only reaches Enter code once /pairing/begin
+            // succeeds — same as discovered pairing — so a failed begin
+            // can't strand a dialog whose codes can never match.
             onClick = onBeginManualPairing,
             enabled = manualHost.isNotBlank() && manualPort.isNotBlank() && pairingInProgressFor == null,
             modifier = Modifier.align(Alignment.End),
@@ -963,55 +1040,178 @@ private fun DiscoveredInstanceRow(
     }
 }
 
+/**
+ * Staged pairing sheet (plan §3.3, slice S2): Contacting -> Enter code ->
+ * Verifying -> Connected. TalkBack hears a polite announcement at each stage
+ * change and an assertive announcement for inline code errors; the code field
+ * receives focus automatically on the Enter code step and on error.
+ */
 @Composable
-private fun PairingCodeDialog(
-    confirmInProgress: Boolean,
-    errorText: String?,
+private fun PairingSheetDialog(
+    sheet: PairingSheetState.Active,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
+    onCancel: () -> Unit,
 ) {
-    var code by remember { mutableStateOf("") }
+    val stage = sheet.stage
+    val target = sheet.target
+    var code by remember(target.instanceId, target.host, target.port) { mutableStateOf("") }
+    val focusRequester = remember { FocusRequester() }
+    val stageLabel = stringResource(stage.labelRes)
+    val stageDescription = stringResource(
+        R.string.chidori_pairing_step_of,
+        stage.stepNumber,
+        PairingStage.entries.size,
+        stageLabel,
+    )
+    val codeFieldDescription = stringResource(
+        R.string.chidori_pairing_code_field_description,
+        target.displayName,
+    )
+    val codeErrorDescription = sheet.codeError?.let { error ->
+        stringResource(R.string.chidori_pairing_code_error_description, error)
+    }
+    val dismissible = stage == PairingStage.ENTER_CODE || stage == PairingStage.CONNECTED
+
+    LaunchedEffect(stage) {
+        if (stage == PairingStage.ENTER_CODE) {
+            code = ""
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+    LaunchedEffect(sheet.codeError) {
+        if (sheet.codeError != null) runCatching { focusRequester.requestFocus() }
+    }
+
     AlertDialog(
-        onDismissRequest = { if (!confirmInProgress) onDismiss() },
+        onDismissRequest = { if (dismissible) onDismiss() },
+        properties = DialogProperties(
+            dismissOnBackPress = dismissible,
+            dismissOnClickOutside = false,
+        ),
         icon = { Icon(Icons.Outlined.CheckCircle, contentDescription = null) },
-        title = { Text(stringResource(R.string.chidori_enter_code_title)) },
+        title = {
+            Column {
+                Text(stringResource(R.string.chidori_pairing_sheet_title, target.displayName))
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.chidori_pairing_sheet_address, target.displayName, target.address),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        },
         text = {
             Column {
-                Text(stringResource(R.string.chidori_enter_code_body))
-                Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
-                    value = code,
-                    onValueChange = { code = it.filter { c -> c.isDigit() } },
-                    singleLine = true,
-                    enabled = !confirmInProgress,
-                    isError = errorText != null,
-                    label = { Text(stringResource(R.string.chidori_pairing_code)) },
-                )
-                if (errorText != null) {
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = errorText,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
+                // One TalkBack-friendly stage description, announced politely
+                // when the handshake advances (color/progress alone is not enough).
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clearAndSetSemantics {
+                            contentDescription = stageDescription
+                            liveRegion = LiveRegionMode.Polite
+                        },
+                ) {
+                    LinearProgressIndicator(
+                        progress = { stage.stepNumber.toFloat() / PairingStage.entries.size },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp),
                     )
+                    Spacer(Modifier.height(8.dp))
+                    Text(stageLabel, style = MaterialTheme.typography.labelLarge)
+                }
+                Spacer(Modifier.height(12.dp))
+                when (stage) {
+                    PairingStage.CONTACTING -> Text(
+                        stringResource(R.string.chidori_pairing_stage_contacting_body, target.displayName),
+                    )
+                    PairingStage.ENTER_CODE -> {
+                        Text(stringResource(R.string.chidori_pairing_code_body, target.displayName))
+                        sheet.codeHint?.let { hint ->
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = stringResource(R.string.chidori_pairing_hint, hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = code,
+                            onValueChange = { input ->
+                                val next = normalizePairingCode(input)
+                                code = next
+                                if (shouldAutoSubmitPairingCode(next)) onConfirm(next)
+                            },
+                            singleLine = true,
+                            isError = sheet.codeError != null,
+                            label = { Text(stringResource(R.string.chidori_pairing_code)) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(focusRequester)
+                                .semantics { contentDescription = codeFieldDescription },
+                        )
+                        sheet.codeError?.let { error ->
+                            Spacer(Modifier.height(8.dp))
+                            Text(
+                                text = error,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.semantics {
+                                    contentDescription = codeErrorDescription ?: error
+                                    liveRegion = LiveRegionMode.Assertive
+                                },
+                            )
+                        }
+                    }
+                    PairingStage.VERIFYING -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.chidori_pairing_stage_verifying_body, target.displayName))
+                    }
+                    PairingStage.CONNECTED -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Outlined.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = sheet.protocolVersion?.let { version ->
+                                stringResource(
+                                    R.string.chidori_pairing_stage_connected_version,
+                                    target.displayName,
+                                    version,
+                                )
+                            } ?: stringResource(
+                                R.string.chidori_pairing_stage_connected_body,
+                                target.displayName,
+                            ),
+                        )
+                    }
                 }
             }
         },
         confirmButton = {
-            TextButton(
-                onClick = { onConfirm(code) },
-                enabled = code.isNotBlank() && !confirmInProgress,
-            ) {
-                if (confirmInProgress) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                } else {
+            when (stage) {
+                PairingStage.ENTER_CODE -> TextButton(
+                    onClick = { onConfirm(code) },
+                    enabled = code.isNotBlank(),
+                ) {
                     Text(stringResource(R.string.chidori_confirm))
                 }
+                PairingStage.CONNECTED -> TextButton(onClick = onDismiss) {
+                    Text(stringResource(android.R.string.ok))
+                }
+                PairingStage.CONTACTING,
+                PairingStage.VERIFYING -> Unit
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, enabled = !confirmInProgress) {
-                Text(stringResource(R.string.cancel))
+            if (stage == PairingStage.ENTER_CODE) {
+                TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) }
             }
         },
     )

@@ -22,6 +22,10 @@ import com.xdutsuay.chidori.coordinator.ui.ChidoriScreen
 import com.xdutsuay.chidori.coordinator.ui.CompanionLinkInfo
 import com.xdutsuay.chidori.coordinator.ui.CompanionLinkState
 import com.xdutsuay.chidori.coordinator.ui.MonitorSessionTab
+import com.xdutsuay.chidori.coordinator.ui.PairingOrigin
+import com.xdutsuay.chidori.coordinator.ui.PairingSheetState
+import com.xdutsuay.chidori.coordinator.ui.PairingStage
+import com.xdutsuay.chidori.coordinator.ui.PairingTarget
 import com.xdutsuay.chidori.theme.PlaygroundTheme
 import java.util.concurrent.TimeUnit
 import org.junit.Rule
@@ -104,6 +108,8 @@ class ChidoriScreenSnapshots {
         monitored: PairedInstance? = null,
         monitorTabs: List<MonitorSessionTab> = emptyList(),
         monitorRuns: List<AgentRunSummary> = emptyList(),
+        pairingSheet: PairingSheetState = PairingSheetState.Hidden,
+        pairingInProgressFor: InstanceId? = null,
     ) {
         paparazzi.snapshot {
             PlaygroundTheme(isDarkTheme = true, isDynamicColor = false) {
@@ -111,13 +117,13 @@ class ChidoriScreenSnapshots {
                     ChidoriScreen(
                         discoveredInstances = discovered,
                         pairedInstances = paired,
-                        pairingInProgressFor = null,
-                        pairingCodeEntryFor = null,
+                        pairingInProgressFor = pairingInProgressFor,
                         lastPairingError = null,
                         linkStates = links,
                         activeDesktopId = activeId,
                         desktopDetail = detail,
                         discoveryState = discoveryState,
+                        pairingSheet = pairingSheet,
                         manualHost = "192.168.1.20",
                         manualPort = "8027",
                         monitoredInstance = monitored,
@@ -132,7 +138,7 @@ class ChidoriScreenSnapshots {
                         onBeginPairing = {},
                         onBeginManualPairing = {},
                         onConfirmPairingCode = { _, _ -> },
-                        onDismissPairingCodeEntry = {},
+                        onDismissPairingSheet = {},
                         onUnpair = {},
                         onPairedInstanceClick = {},
                         onCloseMonitor = {},
@@ -232,6 +238,43 @@ class ChidoriScreenSnapshots {
                     currentStep = "Editing ChidoriViewModel.kt",
                 ),
             ),
+        )
+    }
+
+    /** Staged pairing sheet on the Enter code step: hint + inline wrong-code error. */
+    @Test
+    fun pairingSheet_enterCode() {
+        screen(
+            paired = listOf(studio),
+            links = mapOf(
+                studio.instanceId.value to CompanionLinkInfo(
+                    state = CompanionLinkState.CONNECTED,
+                    lastCheckedAtEpochMillis = justNow,
+                ),
+            ),
+            pairingSheet = PairingSheetState.Active(
+                stage = PairingStage.ENTER_CODE,
+                target = PairingTarget(
+                    instanceId = nearby.instanceId,
+                    displayName = nearby.displayName,
+                    host = nearby.host,
+                    port = nearby.port,
+                    origin = PairingOrigin.NEARBY,
+                ),
+                codeHint = "Shown on desktop, phone must ask user to confirm",
+                codeError = "That code didn't match or has expired. Check the code on the desktop and try again.",
+            ),
+            pairingInProgressFor = nearby.instanceId,
+        )
+    }
+
+    /** A PAIRING_IN_PROGRESS row left over from a dismissed sheet offers recovery. */
+    @Test
+    fun companionHub_unfinishedPairing() {
+        val unfinished = studio.copy(pairingState = PairingState.PAIRING_IN_PROGRESS)
+        screen(
+            paired = listOf(unfinished),
+            links = emptyMap(),
         )
     }
 }

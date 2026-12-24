@@ -169,6 +169,24 @@ class CompanionHubStateTest {
     }
 
     @Test
+    fun `a stored pairing in progress row reads as pairing instead of unchecked`() {
+        val orphaned = desktop("a", pairingState = PairingState.PAIRING_IN_PROGRESS)
+        val row = desktopRowState(orphaned, link = null, isPairing = false)
+
+        assertEquals(CompanionLinkState.PAIRING, row.state)
+        assertTrue(row.isPairing)
+        assertFalse(row.canReconnect)
+
+        val counts = desktopCounts(listOf(orphaned), emptyMap())
+        assertEquals(1, counts.pairing)
+        assertEquals(0, counts.unchecked)
+        assertEquals(
+            CompanionLinkState.PAIRING,
+            summaryLinks(listOf(orphaned), emptyMap()).single().state,
+        )
+    }
+
+    @Test
     fun `summary links fold a requires-repair record into auth lost`() {
         val links = summaryLinks(
             paired = listOf(desktop("a", pairingState = PairingState.REQUIRES_REPAIR)),

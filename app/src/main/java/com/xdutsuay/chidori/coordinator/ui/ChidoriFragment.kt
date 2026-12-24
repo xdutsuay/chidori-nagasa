@@ -60,14 +60,12 @@ class ChidoriFragment : Fragment() {
                 val manualHost by viewModel.manualHost.collectAsStateWithLifecycle()
                 val manualPort by viewModel.manualPort.collectAsStateWithLifecycle()
                 val pairingInProgressFor by viewModel.pairingInProgressFor.collectAsStateWithLifecycle()
-                val pairingCodeEntryFor by viewModel.pairingCodeEntryFor.collectAsStateWithLifecycle()
+                val pairingSheet by viewModel.pairingSheet.collectAsStateWithLifecycle()
                 val lastPairingError by viewModel.lastPairingError.collectAsStateWithLifecycle()
                 val linkStates by viewModel.linkStates.collectAsStateWithLifecycle()
                 val activeDesktop by viewModel.activeDesktop.collectAsStateWithLifecycle()
                 val desktopDetail by viewModel.desktopDetail.collectAsStateWithLifecycle()
                 val discoveryState by viewModel.discoveryState.collectAsStateWithLifecycle()
-                val pairingConfirmInProgress by viewModel.pairingConfirmInProgress.collectAsStateWithLifecycle()
-                val pairingCodeError by viewModel.pairingCodeError.collectAsStateWithLifecycle()
                 val pairingSuccessMessage by viewModel.pairingSuccessMessage.collectAsStateWithLifecycle()
                 val unpairConfirmFor by viewModel.unpairConfirmFor.collectAsStateWithLifecycle()
                 val monitoredInstance by viewModel.monitoredInstance.collectAsStateWithLifecycle()
@@ -91,14 +89,12 @@ class ChidoriFragment : Fragment() {
                     discoveredInstances = discovered,
                     pairedInstances = paired,
                     pairingInProgressFor = pairingInProgressFor,
-                    pairingCodeEntryFor = pairingCodeEntryFor,
                     lastPairingError = lastPairingError,
                     linkStates = linkStates,
                     activeDesktopId = activeDesktop?.instanceId?.value,
                     desktopDetail = desktopDetail,
                     discoveryState = discoveryState,
-                    pairingConfirmInProgress = pairingConfirmInProgress,
-                    pairingCodeError = pairingCodeError,
+                    pairingSheet = pairingSheet,
                     pairingSuccessMessage = pairingSuccessMessage,
                     unpairConfirmFor = unpairConfirmFor,
                     manualHost = manualHost,
@@ -121,7 +117,9 @@ class ChidoriFragment : Fragment() {
                     onBeginPairing = viewModel::beginPairing,
                     onBeginManualPairing = viewModel::beginManualPairing,
                     onConfirmPairingCode = viewModel::confirmPairingCode,
-                    onDismissPairingCodeEntry = viewModel::dismissPairingCodeEntry,
+                    onDismissPairingSheet = viewModel::dismissPairingSheet,
+                    onCancelPairing = viewModel::cancelPairing,
+                    onResumePairing = viewModel::resumePairing,
                     onDismissPairingSuccess = viewModel::dismissPairingSuccess,
                     onUnpair = viewModel::requestUnpair,
                     onDismissUnpairConfirm = viewModel::dismissUnpairConfirm,

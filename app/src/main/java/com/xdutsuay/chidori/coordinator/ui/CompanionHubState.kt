@@ -95,8 +95,11 @@ internal fun desktopRowState(
     isPairing: Boolean,
 ): DesktopRowState {
     val requiresRepair = paired.pairingState == PairingState.REQUIRES_REPAIR
+    // A stored PAIRING_IN_PROGRESS row with no active sheet is unfinished,
+    // not "unchecked": the hub offers Resume pairing / Cancel pairing for it.
+    val effectivePairing = isPairing || paired.pairingState == PairingState.PAIRING_IN_PROGRESS
     val state = when {
-        isPairing -> CompanionLinkState.PAIRING
+        effectivePairing -> CompanionLinkState.PAIRING
         link?.state == CompanionLinkState.AUTH_LOST -> CompanionLinkState.AUTH_LOST
         // A record left over from a desktop restart can never authenticate
         // until it is paired again: same urgency as a revoked token.
@@ -105,9 +108,9 @@ internal fun desktopRowState(
     }
     return DesktopRowState(
         state = state,
-        isPairing = isPairing,
+        isPairing = effectivePairing,
         requiresRepairRecord = requiresRepair,
-        canReconnect = !isPairing &&
+        canReconnect = !effectivePairing &&
             paired.pairingState == PairingState.PAIRED &&
             state != CompanionLinkState.CONNECTED &&
             state != CompanionLinkState.AUTH_LOST &&

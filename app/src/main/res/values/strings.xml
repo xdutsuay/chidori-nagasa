@@ -218,6 +218,28 @@
     <string name="chidori_enter_code_body">Enter the code shown on your chidori desktop app to finish pairing.</string>
     <string name="chidori_pairing_code">Pairing code</string>
     <string name="chidori_confirm">Confirm</string>
+    <!-- Staged pairing sheet (S2) -->
+    <string name="chidori_pairing_stage_contacting">Contacting desktop</string>
+    <string name="chidori_pairing_stage_enter_code">Enter code</string>
+    <string name="chidori_pairing_stage_verifying">Verifying code</string>
+    <string name="chidori_pairing_stage_connected">Connected</string>
+    <string name="chidori_pairing_step_of">Step %1$d of %2$d: %3$s</string>
+    <string name="chidori_pairing_sheet_title">Pair with %1$s</string>
+    <string name="chidori_pairing_sheet_address">%1$s · %2$s</string>
+    <string name="chidori_pairing_stage_contacting_body">Asking %1$s to show a pairing code on its desktop app…</string>
+    <string name="chidori_pairing_code_body">Enter the 6-digit code shown on %1$s to finish pairing.</string>
+    <string name="chidori_pairing_hint">Desktop hint: %1$s</string>
+    <string name="chidori_pairing_code_field_description">6-digit pairing code shown on %1$s</string>
+    <string name="chidori_pairing_code_error_description">Pairing code error: %1$s</string>
+    <string name="chidori_pairing_stage_verifying_body">Checking the code with %1$s…</string>
+    <string name="chidori_pairing_stage_connected_body">%1$s is paired and connected.</string>
+    <string name="chidori_pairing_stage_connected_version">%1$s is paired · protocol %2$s</string>
+    <string name="chidori_pairing_success_banner">Paired with %1$s.</string>
+    <string name="chidori_pairing_success_banner_generic">Desktop paired.</string>
+    <string name="chidori_pairing_resume_title">Pairing with %1$s wasn\'t finished.</string>
+    <string name="chidori_pairing_resume_body">Resume pairing to get a new code, or cancel this unfinished pairing.</string>
+    <string name="chidori_pairing_resume_action">Resume pairing</string>
+    <string name="chidori_pairing_cancel_action">Cancel pairing</string>
     <!-- Coordinator monitor (PRD.md §6.3) -->
     <string name="chidori_runs_section">Recent runs</string>
     <string name="chidori_no_runs">No runs yet.</string>

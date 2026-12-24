@@ -156,6 +156,29 @@ class PairingManagerSecretsTest {
     }
 
     @Test
+    fun `begin surfaces the desktop pairing code hint to the staged sheet`() = runTest {
+        api.beginOutcome = PairingOutcome.Success("Shown on desktop, phone must ask user to confirm")
+
+        val result = manager.beginPairing(discovered())
+
+        assertEquals(PairingState.PAIRING_IN_PROGRESS, result.state)
+        assertEquals("Shown on desktop, phone must ask user to confirm", result.pairingCodeHint)
+        assertEquals(PairingState.PAIRING_IN_PROGRESS, store.get(id)?.pairingState)
+    }
+
+    @Test
+    fun `a rejected code keeps the in progress record for inline retry or resume`() = runTest {
+        store.upsert(record(state = PairingState.PAIRING_IN_PROGRESS))
+        api.confirmResult = PairingConfirmResult.Failure("Desktop returned HTTP 403 for /pairing/confirm")
+
+        val result = manager.confirmPairingCode(id, "000000")
+
+        assertEquals(PairingState.PAIRING_IN_PROGRESS, result.state)
+        assertTrue(result.errorDetail!!.contains("403"))
+        assertEquals(PairingState.PAIRING_IN_PROGRESS, store.get(id)?.pairingState)
+    }
+
+    @Test
     fun `begin failure restores the previous record without touching its token`() = runTest {
         store.upsert(record())
         secrets.put(PairingSecretKeys.authToken(id.value), "tok-1")
@@ -214,7 +237,7 @@ private class FakePairedInstanceStore : PairedInstanceStore {
 
 /** Only the pairing/revoke surface is wired; everything else fails loudly if used. */
 private class FakePairingApi : CoordinatorApi {
-    var beginOutcome: PairingOutcome = PairingOutcome.Success
+    var beginOutcome: PairingOutcome = PairingOutcome.Success()
     var confirmResult: PairingConfirmResult = PairingConfirmResult.Failure("not configured")
     val revoked = mutableListOf<InstanceId>()
 

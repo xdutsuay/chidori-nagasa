@@ -53,7 +53,12 @@ private const val HTTP_FORBIDDEN = 403
  * sensitive (no auth tokens, no full request bodies).
  */
 sealed interface PairingOutcome {
-    data object Success : PairingOutcome
+    /**
+     * [pairingCodeHint] is the optional `pairing_code_hint` from
+     * WIRE_CONTRACT.md §2.2: descriptive guidance shown next to the code
+     * entry field (never the code itself).
+     */
+    data class Success(val pairingCodeHint: String? = null) : PairingOutcome
     data class Failure(val reason: String) : PairingOutcome
 }
 
@@ -84,6 +89,18 @@ fun Throwable.isAuthLost(): Boolean = this is CoordinatorHttpException && isAuth
 
 private fun httpFailure(methodAndPath: String, code: Int): CoordinatorHttpException =
     CoordinatorHttpException(code, "$methodAndPath → HTTP $code")
+
+/**
+ * Parses the optional `pairing_code_hint` from a POST /pairing/begin body
+ * (WIRE_CONTRACT.md §2.2). Absent, blank or malformed JSON yields null so an
+ * older desktop that returns an empty body still pairs normally.
+ */
+internal fun parsePairingCodeHint(body: String?): String? {
+    if (body.isNullOrBlank()) return null
+    return runCatching {
+        JSONObject(body).optString("pairing_code_hint").trim().takeIf { it.isNotBlank() }
+    }.getOrNull()
+}
 
 /**
  * Parses a GET /version body (protocol §2.3). Null when the desktop didn't
@@ -405,7 +422,7 @@ class OkHttpCoordinatorApi(
             onIo {
                 client.newCall(request).execute().use { response ->
                     if (response.isSuccessful) {
-                        PairingOutcome.Success
+                        PairingOutcome.Success(parsePairingCodeHint(response.body?.string()))
                     } else {
                         PairingOutcome.Failure("Desktop returned HTTP ${response.code} for /pairing/begin")
                     }

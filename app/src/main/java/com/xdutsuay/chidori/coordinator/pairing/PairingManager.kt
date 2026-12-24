@@ -20,7 +20,13 @@ import kotlinx.coroutines.flow.onStart
  * permitted`) so the UI can show something more actionable than "it
  * failed" — see ChidoriViewModel.lastPairingError.
  */
-data class PairingAttemptResult(val state: PairingState, val errorDetail: String? = null)
+data class PairingAttemptResult(
+    val state: PairingState,
+    val errorDetail: String? = null,
+    val pairingCodeHint: String? = null,
+    /** Protocol version reported by `/pairing/confirm`, for the Connected stage. */
+    val protocolVersion: String? = null,
+)
 
 /**
  * Namespaced keys for companion secrets kept in [SecretStore]. Shared by the
@@ -197,7 +203,10 @@ class PairingManagerImpl(
             )
         )
         return when (val outcome = api.beginPairing(instance.instanceId, instance.host, instance.port)) {
-            is PairingOutcome.Success -> PairingAttemptResult(PairingState.PAIRING_IN_PROGRESS)
+            is PairingOutcome.Success -> PairingAttemptResult(
+                PairingState.PAIRING_IN_PROGRESS,
+                pairingCodeHint = outcome.pairingCodeHint,
+            )
             is PairingOutcome.Failure -> {
                 // Roll back the optimistic row: a failed /pairing/begin must
                 // not leave a ghost "pairing" entry in the Paired list.
@@ -238,7 +247,10 @@ class PairingManagerImpl(
                     secretStore.put(PairingSecretKeys.authToken(confirmedId.value), result.authToken)
                 }
                 if (stored.isSuccess) {
-                    PairingAttemptResult(PairingState.PAIRED)
+                    PairingAttemptResult(
+                        PairingState.PAIRED,
+                        protocolVersion = result.protocolVersion.value,
+                    )
                 } else {
                     // Paired on the desktop but the token can't be kept securely
                     // here: say "re-pair" rather than pretending we're connected.
@@ -250,8 +262,12 @@ class PairingManagerImpl(
                 }
             }
             is PairingConfirmResult.Failure -> {
-                store.upsert(existing.copy(pairingState = PairingState.NOT_PAIRED))
-                PairingAttemptResult(PairingState.NOT_PAIRED, outcome.reason)
+                // A wrong/expired code must keep the in-progress record so the
+                // staged sheet can show an inline error, retry the code without
+                // re-running /pairing/begin, or be resumed/cancelled cleanly
+                // after dismissal (no NOT_PAIRED ghost row).
+                store.upsert(existing.copy(pairingState = PairingState.PAIRING_IN_PROGRESS))
+                PairingAttemptResult(PairingState.PAIRING_IN_PROGRESS, outcome.reason)
             }
         }
     }

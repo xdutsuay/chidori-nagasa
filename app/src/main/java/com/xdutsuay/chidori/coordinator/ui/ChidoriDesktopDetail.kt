@@ -32,6 +32,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.xdutsuay.chidori.R
 import com.xdutsuay.chidori.coordinator.model.PairedInstance
+import com.xdutsuay.chidori.coordinator.model.PairingState
 import com.xdutsuay.chidori.coordinator.model.ProtocolVersion
 
 /**
@@ -46,6 +47,7 @@ internal fun ChidoriDesktopDetailContent(
     link: CompanionLinkInfo?,
     isActive: Boolean,
     isPairing: Boolean,
+    recovery: PairingRecovery = PairingRecovery(),
     nodeOffering: Boolean,
     nodeOfferSupported: Boolean,
     nowEpochMillis: Long,
@@ -56,16 +58,19 @@ internal fun ChidoriDesktopDetailContent(
     onReconnect: () -> Unit,
     onRepair: () -> Unit,
     onUnpair: () -> Unit,
+    onResumePairing: () -> Unit = {},
+    onCancelPairing: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val row = desktopRowState(instance, link, isPairing)
+    val effectivePairing = isPairing || instance.pairingState == PairingState.PAIRING_IN_PROGRESS
+    val row = desktopRowState(instance, link, effectivePairing)
     val color = companionStateColor(row.state)
     val chipText = linkChipLabel(
         state = row.state,
         consecutiveFailures = link?.consecutiveFailures ?: 0,
         protocolVersion = instance.lastProtocolVersion,
         requiresRepairRecord = row.requiresRepairRecord,
-        isPairing = row.isPairing,
+        isPairing = effectivePairing,
         hasProbe = row.hasProbe,
     )
     val metadata = desktopMetadata(instance, nowEpochMillis)
@@ -142,6 +147,36 @@ internal fun ChidoriDesktopDetailContent(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+        }
+
+        if (recovery.isAvailable) {
+            Spacer(Modifier.height(16.dp))
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Text(
+                        text = stringResource(R.string.chidori_pairing_resume_title, instance.displayName),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(
+                        text = stringResource(R.string.chidori_pairing_resume_body),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row {
+                        if (recovery.canResume) {
+                            TextButton(onClick = onResumePairing) {
+                                Text(stringResource(R.string.chidori_pairing_resume_action))
+                            }
+                        }
+                        if (recovery.canCancel) {
+                            TextButton(onClick = onCancelPairing) {
+                                Text(stringResource(R.string.chidori_pairing_cancel_action))
+                            }
+                        }
+                    }
                 }
             }
         }

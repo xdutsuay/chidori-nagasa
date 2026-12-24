@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.xdutsuay.chidori.App
+import com.xdutsuay.chidori.R
 import com.xdutsuay.chidori.coordinator.ReconnectBackoff
 import com.xdutsuay.chidori.coordinator.discovery.DiscoveryState
 import com.xdutsuay.chidori.coordinator.model.AgentRunState
@@ -75,33 +76,26 @@ class ChidoriViewModel(
     private val _pairingInProgressFor = MutableStateFlow<InstanceId?>(null)
     val pairingInProgressFor: StateFlow<InstanceId?> = _pairingInProgressFor.asStateFlow()
 
-    // Set only once /pairing/begin has actually succeeded on the desktop —
-    // the code-entry dialog keys off this, so a failed begin can't leave a
-    // dialog open where any code the user types is guaranteed to 403
-    // (previously the dialog opened optimistically on tap, before the begin
-    // result was known).
-    private val _pairingCodeEntryFor = MutableStateFlow<InstanceId?>(null)
-    val pairingCodeEntryFor: StateFlow<InstanceId?> = _pairingCodeEntryFor.asStateFlow()
+    /**
+     * Staged pairing sheet (S2): CONTACTING -> ENTER_CODE -> VERIFYING ->
+     * CONNECTED, with the optional `pairing_code_hint` and inline code errors.
+     * The sheet opens as soon as the user taps Pair and only advances to
+     * ENTER_CODE after /pairing/begin succeeds.
+     */
+    private val _pairingSheet = MutableStateFlow<PairingSheetState>(PairingSheetState.Hidden)
+    val pairingSheet: StateFlow<PairingSheetState> = _pairingSheet.asStateFlow()
+
+    /** Keeps the CONNECTED beat visible briefly before dismissing the sheet. */
+    private var connectedSheetJob: Job? = null
 
     private val _lastPairingError = MutableStateFlow<String?>(null)
     val lastPairingError: StateFlow<String?> = _lastPairingError.asStateFlow()
-
-    // Code-entry dialog state: while /pairing/confirm is in flight the dialog
-    // stays open (disabled), and a wrong code shows inline so the user can
-    // retry without re-running /pairing/begin on the desktop.
-    private val _pairingConfirmInProgress = MutableStateFlow(false)
-    val pairingConfirmInProgress: StateFlow<Boolean> = _pairingConfirmInProgress.asStateFlow()
-
-    private val _pairingCodeError = MutableStateFlow<String?>(null)
-    val pairingCodeError: StateFlow<String?> = _pairingCodeError.asStateFlow()
 
     private val _pairingSuccessMessage = MutableStateFlow<String?>(null)
     val pairingSuccessMessage: StateFlow<String?> = _pairingSuccessMessage.asStateFlow()
 
     private val _unpairConfirmFor = MutableStateFlow<InstanceId?>(null)
     val unpairConfirmFor: StateFlow<InstanceId?> = _unpairConfirmFor.asStateFlow()
-
-    private var pairingTargetName: String? = null
 
     // --- Companion link state ---------------------------------------------
     // Per-instance reachability, probed with GET /version while the Companion
@@ -261,21 +255,35 @@ class ChidoriViewModel(
         _manualPort.value = value.filter { it.isDigit() }
     }
 
+    /** Pairing from the Nearby list (plan §7 decision 5: auto-opens the monitor). */
     fun beginPairing(instance: DiscoveredInstance) {
+        startPairing(instance, PairingOrigin.NEARBY)
+    }
+
+    private fun startPairing(instance: DiscoveredInstance, origin: PairingOrigin) {
+        connectedSheetJob?.cancel()
+        val target = PairingTarget(
+            instanceId = instance.instanceId,
+            displayName = instance.displayName,
+            host = instance.host,
+            port = instance.port,
+            origin = origin,
+        )
         _pairingInProgressFor.value = instance.instanceId
-        _pairingCodeError.value = null
         _lastPairingError.value = null
-        pairingTargetName = instance.displayName
+        _pairingSheet.value = _pairingSheet.value.start(target)
         viewModelScope.launch {
             val result = coordinatorRepository.pairingManager.beginPairing(instance)
+            val active = (_pairingSheet.value as? PairingSheetState.Active)
+                ?.takeIf { it.target == target } ?: return@launch
             if (result.state == PairingState.PAIRING_IN_PROGRESS) {
-                // Begin succeeded: the desktop is now showing a code — open
-                // the entry dialog (collected as state by the screen).
-                _pairingCodeEntryFor.value = instance.instanceId
+                // Begin succeeded: the desktop is now showing a code.
+                _pairingSheet.value = active.beginSucceeded(result.pairingCodeHint)
             } else {
                 _lastPairingError.value =
                     pairingFailureText(instance.displayName, result.errorDetail)
                 _pairingInProgressFor.value = null
+                _pairingSheet.value = PairingSheetState.Hidden
             }
         }
     }
@@ -285,8 +293,8 @@ class ChidoriViewModel(
      * gated behind mDNS working). The real instance_id isn't knowable
      * before first contact, so pairing starts under a deterministic
      * placeholder; PairingManager re-keys the record to the server-asserted
-     * id from `/pairing/confirm`. The code-entry dialog opens off
-     * [pairingCodeEntryFor] once begin succeeds (same as discovered pairing).
+     * id from `/pairing/confirm`. [PairingOrigin.MANUAL] keeps the hub and
+     * shows the pairing success banner instead of auto-opening the monitor.
      */
     fun beginManualPairing() {
         val host = _manualHost.value.trim()
@@ -300,41 +308,100 @@ class ChidoriViewModel(
             protocolVersion = ProtocolVersion.CURRENT,
             pairingRequired = true,
         )
-        beginPairing(placeholder)
+        startPairing(placeholder, PairingOrigin.MANUAL)
     }
 
     fun confirmPairingCode(instanceId: InstanceId, code: String) {
-        if (_pairingConfirmInProgress.value) return
-        _pairingConfirmInProgress.value = true
-        _pairingCodeError.value = null
+        val active = _pairingSheet.value as? PairingSheetState.Active ?: return
+        if (active.target.instanceId != instanceId || active.stage != PairingStage.ENTER_CODE) return
+        if (code.isBlank()) return
+        _pairingSheet.value = active.confirmStarted()
         viewModelScope.launch {
             val result = coordinatorRepository.pairingManager.confirmPairingCode(instanceId, code)
-            _pairingConfirmInProgress.value = false
+            val current = (_pairingSheet.value as? PairingSheetState.Active)
+                ?.takeIf { it.target.instanceId == instanceId } ?: return@launch
             if (result.state == PairingState.PAIRED) {
-                _pairingSuccessMessage.value = pairingTargetName
-                    ?.let { "Paired with $it." }
-                    ?: "Desktop paired."
-                pairingTargetName = null
+                val target = current.target
+                _pairingSheet.value = current.confirmSucceeded(result.protocolVersion)
                 _pairingInProgressFor.value = null
-                _pairingCodeEntryFor.value = null
                 // Re-pairing from the detail returns to the hub, where the
                 // success message and the refreshed row are visible.
                 _desktopDetail.value = null
+                val paired = _pairedInstances.value.firstOrNull { it.instanceId == instanceId }
+                    ?: PairedInstance(
+                        instanceId = instanceId,
+                        displayName = target.displayName,
+                        lastKnownHost = target.host,
+                        lastKnownPort = target.port,
+                        pairingState = PairingState.PAIRED,
+                    )
+                // Decision #5: only Nearby pairing auto-opens the monitor;
+                // manual entry keeps the existing success banner on the hub.
+                if (shouldAutoOpenMonitor(target.origin)) {
+                    openMonitor(paired)
+                } else if (shouldShowPairingSuccessBanner(target.origin)) {
+                    _pairingSuccessMessage.value = getApplication<Application>().getString(
+                        R.string.chidori_pairing_success_banner,
+                        target.displayName,
+                    )
+                }
+                connectedSheetJob?.cancel()
+                connectedSheetJob = viewModelScope.launch {
+                    delay(CONNECTED_STAGE_VISIBLE_MILLIS)
+                    if ((_pairingSheet.value as? PairingSheetState.Active)?.stage == PairingStage.CONNECTED) {
+                        _pairingSheet.value = PairingSheetState.Hidden
+                    }
+                }
             } else {
-                // Keep the dialog open: a wrong/expired code can be retried
-                // without re-running /pairing/begin on the desktop.
-                _pairingCodeError.value = pairingCodeFailureText(result.errorDetail)
+                // Keep the sheet on ENTER_CODE with an inline reason: a
+                // wrong/expired code can be retried without re-running
+                // /pairing/begin on the desktop.
+                _pairingSheet.value = current.confirmFailed(pairingCodeFailureText(result.errorDetail))
             }
         }
     }
 
-    /** Closes the code-entry dialog without confirming (user dismissed it). */
-    fun dismissPairingCodeEntry() {
-        if (_pairingConfirmInProgress.value) return
-        _pairingCodeEntryFor.value = null
-        _pairingInProgressFor.value = null
-        _pairingCodeError.value = null
-        pairingTargetName = null
+    /** Back/outside dismissal of the sheet; leaves any unfinished record recoverable. */
+    fun dismissPairingSheet() {
+        val active = _pairingSheet.value as? PairingSheetState.Active ?: return
+        // Never abandon an in-flight handshake; CONNECTED may be dismissed early.
+        if (active.stage == PairingStage.CONTACTING || active.stage == PairingStage.VERIFYING) return
+        connectedSheetJob?.cancel()
+        _pairingSheet.value = PairingSheetState.Hidden
+        if (active.stage != PairingStage.CONNECTED) _pairingInProgressFor.value = null
+    }
+
+    /**
+     * Cleanly cancels an unfinished pairing: closes the sheet and removes the
+     * PAIRING_IN_PROGRESS record locally (with a best-effort DELETE via the
+     * existing /pairing/{id} endpoint, no new wire contract).
+     */
+    fun cancelPairing(instanceId: InstanceId) {
+        connectedSheetJob?.cancel()
+        if ((_pairingSheet.value as? PairingSheetState.Active)?.target?.instanceId == instanceId) {
+            _pairingSheet.value = PairingSheetState.Hidden
+        }
+        if (_pairingInProgressFor.value == instanceId) _pairingInProgressFor.value = null
+        unpair(instanceId)
+    }
+
+    /**
+     * Recovers an orphaned PAIRING_IN_PROGRESS row (or re-pairs an existing
+     * desktop): re-runs /pairing/begin against the stored endpoint so the
+     * desktop mints a fresh code and the staged sheet can drive it to CONNECTED.
+     */
+    fun resumePairing(instance: PairedInstance) {
+        startPairing(
+            DiscoveredInstance(
+                instanceId = instance.instanceId,
+                displayName = instance.displayName,
+                host = instance.lastKnownHost,
+                port = instance.lastKnownPort,
+                protocolVersion = ProtocolVersion.CURRENT,
+                pairingRequired = true,
+            ),
+            PairingOrigin.EXISTING,
+        )
     }
 
     fun dismissPairingSuccess() {
@@ -587,16 +654,7 @@ class ChidoriViewModel(
      * stored endpoint, so the user doesn't have to unpair first.
      */
     fun repairPairing(instance: PairedInstance) {
-        beginPairing(
-            DiscoveredInstance(
-                instanceId = instance.instanceId,
-                displayName = instance.displayName,
-                host = instance.lastKnownHost,
-                port = instance.lastKnownPort,
-                protocolVersion = ProtocolVersion.CURRENT,
-                pairingRequired = true,
-            )
-        )
+        resumePairing(instance)
     }
 
     /**
@@ -1510,6 +1568,9 @@ class ChidoriViewModel(
         // Companion link probing: one scheduler tick; the scheduler itself
         // enforces per-desktop cadence, backoff and the concurrency cap.
         const val PROBE_TICK_MILLIS = 1_000L
+
+        // Visible "Connected" beat on the staged pairing sheet before it clears.
+        const val CONNECTED_STAGE_VISIBLE_MILLIS = 1_200L
 
         // 401/403 is not a network blip: say what the user has to do.
         const val AUTH_LOST_DETAIL =
