@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android 12+ cloud backup / device-to-device transfer rules. Same exclusions
+  as backup_rules.xml: companion auth tokens and the pairing database never
+  leave the device, since the SecretStore ciphertext is useless without the
+  device-bound Keystore key.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="companion_secrets.xml" />
+        <exclude domain="sharedpref" path="companion_secrets.xml.bak" />
+        <exclude domain="database" path="chidori_coordinator.db" />
+        <exclude domain="database" path="chidori_coordinator.db-wal" />
+        <exclude domain="database" path="chidori_coordinator.db-shm" />
+        <exclude domain="database" path="chidori_coordinator.db-journal" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="companion_secrets.xml" />
+        <exclude domain="sharedpref" path="companion_secrets.xml.bak" />
+        <exclude domain="database" path="chidori_coordinator.db" />
+        <exclude domain="database" path="chidori_coordinator.db-wal" />
+        <exclude domain="database" path="chidori_coordinator.db-shm" />
+        <exclude domain="database" path="chidori_coordinator.db-journal" />
+    </device-transfer>
+</data-extraction-rules>

@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- S6a pairing link parser + paste/deep-link UX (PAIRING-LINK-QR-SPEC.md §2).
+     Own file so parallel strings.xml edits never collide. Messages are safe:
+     they never echo the link, its one-time code, or unknown query values. -->
+<resources>
+    <!-- Parser errors -->
+    <string name="pairing_link_error_too_long">That pairing link is too long.</string>
+    <string name="pairing_link_error_malformed">That isn\'t a valid chidori pairing link.</string>
+    <string name="pairing_link_error_wrong_target">That isn\'t a chidori pairing link (expected chidori://pair).</string>
+    <string name="pairing_link_error_contains_secret">This link contains a secret — don\'t share it or paste it into other apps.</string>
+    <string name="pairing_link_error_duplicate_param">That pairing link has duplicate fields. Generate a new one on the desktop.</string>
+    <string name="pairing_link_error_unexpected_param">That pairing link has unknown fields. Generate a new one on the desktop.</string>
+    <string name="pairing_link_error_unsupported_format">This pairing link format (%1$s) isn\'t supported. Update chidori desktop.</string>
+    <string name="pairing_link_error_missing_param">That pairing link is missing its %1$s field.</string>
+    <string name="pairing_link_error_invalid_host">This address can\'t be reached from the phone on the LAN. Use the desktop\'s LAN IPv4 address (for example 192.168.1.23), not 127.0.0.1, 0.0.0.0 or a public address.</string>
+    <string name="pairing_link_error_invalid_port">The desktop\'s companion port must be %1$d (not the IDE port 8080).</string>
+    <string name="pairing_link_error_invalid_instance_id">That pairing link has an invalid desktop identifier.</string>
+    <string name="pairing_link_error_invalid_name">That pairing link has an invalid desktop name.</string>
+    <string name="pairing_link_error_invalid_pv">That pairing link has an invalid protocol version.</string>
+    <string name="pairing_link_error_invalid_exp">That pairing link has an invalid expiry time.</string>
+    <string name="pairing_link_error_expired">This pairing link expired (5-minute limit). Generate a new one on the desktop.</string>
+    <string name="pairing_link_error_invalid_code">That pairing link has a malformed one-time code. Generate a new one on the desktop.</string>
+    <string name="pairing_link_error_version_mismatch">Update required: desktop uses protocol %1$s, this app speaks %2$s.</string>
+
+    <!-- Paste entry, staged sheet errors and replacement confirmation -->
+    <string name="pairing_link_paste_label">Paste pairing link</string>
+    <string name="pairing_link_paste_hint">chidori://pair?… from the desktop\'s Pair device action</string>
+    <string name="pairing_link_paste_action">Use link</string>
+    <string name="pairing_link_paste_helper">One-time link from the desktop — expires in 5 minutes. Manual host and port still work too.</string>
+    <string name="pairing_link_field_description">Paste a one-time chidori pairing link</string>
+    <string name="pairing_link_error_description">Pairing link error: %1$s</string>
+    <string name="pairing_link_stage_confirming">Confirming pairing link</string>
+    <string name="pairing_link_stage_confirming_body">Checking the one-time link with %1$s…</string>
+    <string name="pairing_link_stage_failed">Link couldn\'t be used</string>
+    <string name="pairing_link_failed_expired_or_used">This link expired or was already used to pair. Generate a new one on the desktop.</string>
+    <string name="pairing_link_failed_unreachable">Can\'t reach %1$s. Both devices must be on the same Wi-Fi, with the desktop Companion listener on (port 8027 — not IDE port 8080).</string>
+    <string name="pairing_link_failed_no_token">The desktop didn\'t return a pairing token.</string>
+    <string name="pairing_link_failed_generic">Couldn\'t pair using this link. Generate a new one on the desktop or enter the 6-digit code instead.</string>
+    <string name="pairing_link_failed_dismiss">Paste another link</string>
+    <string name="pairing_link_replace_title">Replace existing pairing?</string>
+    <string name="pairing_link_replace_body">You\'re already paired with %1$s; confirming replaces its token.</string>
+    <string name="pairing_link_replace_action">Replace pairing</string>
+</resources>

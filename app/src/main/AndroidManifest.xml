@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Per-token typewriter haptic while streaming a response. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Tap-time microphone dictation into the chat draft (P2-1); never auto-sends. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- chidori desktop companion (net/coordinator, CHIDORI_PROTOCOL.md §2.1):
          mDNS/NSD discovery of a paired lclreason instance on the LAN, plus the
@@ -31,9 +33,18 @@
          required="false" keeps the app available to camera-less devices. -->
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
+    <!-- Android 11+ package visibility for SpeechRecognizer services. -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
+
     <application
         android:name=".App"
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:allowNativeHeapPointerTagging="false"
         android:extractNativeLibs="true"
         android:icon="@mipmap/ic_launcher"
@@ -67,6 +78,13 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="chidori-nagasa" android:host="library" />
+            </intent-filter>
+            <!-- S6a: one-time desktop pairing link (PAIRING-LINK-QR-SPEC.md §4.2). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="chidori" android:host="pair" />
             </intent-filter>
         </activity>
 

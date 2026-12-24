@@ -5,7 +5,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.xdutsuay.chidori.App
-import com.xdutsuay.chidori.coordinator.model.AgentRunState
+import com.xdutsuay.chidori.R
+import com.xdutsuay.chidori.coordinator.discovery.DiscoveryState
 import com.xdutsuay.chidori.coordinator.model.AgentRunDetail
 import com.xdutsuay.chidori.coordinator.model.AgentRunSummary
 import com.xdutsuay.chidori.coordinator.model.ApplyEditsRequest
@@ -16,22 +17,34 @@ import com.xdutsuay.chidori.coordinator.model.InstanceId
 import com.xdutsuay.chidori.coordinator.model.PairedInstance
 import com.xdutsuay.chidori.coordinator.model.PairingState
 import com.xdutsuay.chidori.coordinator.model.ProtocolVersion
-import com.xdutsuay.chidori.coordinator.model.RemoteChatMessage
+import com.xdutsuay.chidori.coordinator.model.resolveActiveDesktop
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouBadgeStore
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouNotification
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouPendingHold
-import com.xdutsuay.chidori.coordinator.notifications.dispatchNeedsYou
 import com.xdutsuay.chidori.coordinator.node.NodeInferenceHub
+import com.xdutsuay.chidori.coordinator.pairing.PairingAttemptResult
+import com.xdutsuay.chidori.coordinator.pairing.PairingLink
+import com.xdutsuay.chidori.coordinator.pairing.PairingLinkFailure
+import com.xdutsuay.chidori.coordinator.pairing.PairingLinkPendingHold
+import com.xdutsuay.chidori.coordinator.pairing.PairingLinkResult
+import com.xdutsuay.chidori.coordinator.transport.isAuthLost
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -49,6 +62,8 @@ class ChidoriViewModel(
 ) : AndroidViewModel(app) {
 
     private val coordinatorRepository = (app as App).coordinatorRepository
+    private val companionSessions = (app as App).companionSessions
+    private val companionDriver = (app as App).companionDriver
 
     private val _discoveredInstances = MutableStateFlow<List<DiscoveredInstance>>(emptyList())
     val discoveredInstances: StateFlow<List<DiscoveredInstance>> = _discoveredInstances.asStateFlow()
@@ -62,40 +77,137 @@ class ChidoriViewModel(
     private val _manualPort = MutableStateFlow(ProtocolVersion.DEFAULT_COMPANION_PORT.toString())
     val manualPort: StateFlow<String> = _manualPort.asStateFlow()
 
+    /** S6a paste field state; shared by phone hub and tablet detail pane. */
+    private val _pairingLinkInput = MutableStateFlow("")
+    val pairingLinkInput: StateFlow<String> = _pairingLinkInput.asStateFlow()
+
+    /** Inline parse / version-mismatch error beneath the paste field. */
+    private val _pairingLinkError = MutableStateFlow<String?>(null)
+    val pairingLinkError: StateFlow<String?> = _pairingLinkError.asStateFlow()
+
+    /** Link targeting an already-paired desktop; requires explicit replacement. */
+    private val _pendingReplaceLink = MutableStateFlow<PairingLink?>(null)
+    val pendingReplaceLinkName: StateFlow<String?> = _pendingReplaceLink
+        .map { it?.displayName }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
     private val _pairingInProgressFor = MutableStateFlow<InstanceId?>(null)
     val pairingInProgressFor: StateFlow<InstanceId?> = _pairingInProgressFor.asStateFlow()
 
-    // Set only once /pairing/begin has actually succeeded on the desktop —
-    // the code-entry dialog keys off this, so a failed begin can't leave a
-    // dialog open where any code the user types is guaranteed to 403
-    // (previously the dialog opened optimistically on tap, before the begin
-    // result was known).
-    private val _pairingCodeEntryFor = MutableStateFlow<InstanceId?>(null)
-    val pairingCodeEntryFor: StateFlow<InstanceId?> = _pairingCodeEntryFor.asStateFlow()
+    /**
+     * Staged pairing sheet (S2): CONTACTING -> ENTER_CODE -> VERIFYING ->
+     * CONNECTED, with the optional `pairing_code_hint` and inline code errors.
+     * The sheet opens as soon as the user taps Pair and only advances to
+     * ENTER_CODE after /pairing/begin succeeds.
+     */
+    private val _pairingSheet = MutableStateFlow<PairingSheetState>(PairingSheetState.Hidden)
+    val pairingSheet: StateFlow<PairingSheetState> = _pairingSheet.asStateFlow()
+
+    /** Keeps the CONNECTED beat visible briefly before dismissing the sheet. */
+    private var connectedSheetJob: Job? = null
 
     private val _lastPairingError = MutableStateFlow<String?>(null)
     val lastPairingError: StateFlow<String?> = _lastPairingError.asStateFlow()
 
+    private val _pairingSuccessMessage = MutableStateFlow<String?>(null)
+    val pairingSuccessMessage: StateFlow<String?> = _pairingSuccessMessage.asStateFlow()
+
+    private val _unpairConfirmFor = MutableStateFlow<InstanceId?>(null)
+    val unpairConfirmFor: StateFlow<InstanceId?> = _unpairConfirmFor.asStateFlow()
+
+    // --- Companion link state ---------------------------------------------
+    // Per-instance reachability, probed with GET /version while the Companion
+    // screen is visible (and mirrored from the monitor poll while it is open).
+    // UI-level only; nothing here is sent to the desktop.
+    val linkStates: StateFlow<Map<String, CompanionLinkInfo>> = companionSessions.linkStates
+
+    private val _discoveryState = MutableStateFlow(DiscoveryState.IDLE)
+    val discoveryState: StateFlow<DiscoveryState> = _discoveryState.asStateFlow()
+
+    /**
+     * Durable active desktop (M2): the desktop the user last monitored or
+     * chatted with, or the most recently paired one when nothing has been used
+     * yet. Restored from Room on launch (it used to live only in
+     * [SavedStateHandle], so a fresh start lost it) and governs new chat /
+     * node offering / the hub's "Ask desktop" entry point.
+     */
+    val activeDesktop: StateFlow<PairedInstance?> = coordinatorRepository.observeActiveDesktop()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    /**
+     * Desktop detail surface (M3): non-null while one paired desktop is open.
+     * Kept in the ViewModel so the phone Fragment and the tablet detail pane
+     * share the same selection/back behavior; it re-resolves against Room so
+     * metadata (last seen, pairing state) never goes stale on screen.
+     */
+    private val _desktopDetail = MutableStateFlow<PairedInstance?>(null)
+    val desktopDetail: StateFlow<PairedInstance?> = _desktopDetail.asStateFlow()
+
+    private var linksVisible = true
+
+    /**
+     * Foreground-only reconnect (plan §7 decision 7): polling loops run only
+     * while this screen is resumed. Returning to the foreground resyncs
+     * immediately instead of waiting for the next interval.
+     */
+    private var foreground = true
+    private var probeJob: Job? = null
+
+    /** M1: per-desktop priority, backoff, concurrency cap and no-starvation. */
+    private val probeScheduler = CompanionProbeScheduler()
+
+    /** Wakes the probe loop early (retry now / foreground resync). */
+    private val probeWake = Channel<Unit>(Channel.CONFLATED)
+
+    /** Endpoints already reconciled this screen session ("id@host:port"). */
+    private val refreshedEndpoints = mutableSetOf<String>()
+
     // --- Coordinator monitor (PRD.md §6.3) ---------------------------------
-    // Held here rather than in a separate ViewModel so the same instance backs
-    // both the phone (ChidoriFragment) and tablet (ChidoriDetailContent) paths,
-    // and so the monitor renders in place inside the Chidori screen without a
-    // second nav destination. Read-only per protocol §2.4's v1 scope.
+    // Multi-session (M6): CompanionSessions (process-wide, on App) owns one
+    // MonitorSession per open desktop, each with its own status, runs,
+    // failure counter, backoff, needs-you cursor and stale/auth-lost flags.
+    // The flows below only mirror the visible session into the UI; a failure
+    // in one session can never flip another's state.
+    //
+    // Held in the ViewModel rather than a second one so the same instance
+    // backs both the phone (ChidoriFragment) and tablet (ChidoriDetailContent)
+    // paths, and so the monitor renders in place inside the Chidori screen
+    // without a second nav destination. Read-only per protocol §2.4's v1
+    // scope.
 
-    private val _monitoredInstance = MutableStateFlow<PairedInstance?>(null)
-    val monitoredInstance: StateFlow<PairedInstance?> = _monitoredInstance.asStateFlow()
+    private val visibleMonitor: StateFlow<MonitorSession?> = combine(
+        companionSessions.sessions,
+        companionSessions.visibleSessionId,
+    ) { sessions, visibleId -> sessions.firstOrNull { it.instanceId == visibleId } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    private val _monitorStatus = MutableStateFlow<CoordinatorStatus?>(null)
-    val monitorStatus: StateFlow<CoordinatorStatus?> = _monitorStatus.asStateFlow()
+    val monitoredInstance: StateFlow<PairedInstance?> = visibleMonitor
+        .map { it?.instance }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    private val _monitorStatusMessage = MutableStateFlow<String?>(null)
-    val monitorStatusMessage: StateFlow<String?> = _monitorStatusMessage.asStateFlow()
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun <T> monitorFlow(
+        read: (MonitorSession) -> StateFlow<T>,
+        initial: T,
+    ): StateFlow<T> = visibleMonitor
+        .flatMapLatest { session -> session?.let(read) ?: flowOf(initial) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, initial)
 
-    private val _monitorRuns = MutableStateFlow<List<AgentRunSummary>>(emptyList())
-    val monitorRuns: StateFlow<List<AgentRunSummary>> = _monitorRuns.asStateFlow()
+    val monitorStatus: StateFlow<CoordinatorStatus?> = monitorFlow({ it.status }, null)
+    val monitorStatusMessage: StateFlow<String?> = monitorFlow({ it.statusMessage }, null)
+    val monitorRuns: StateFlow<List<AgentRunSummary>> = monitorFlow({ it.runs }, emptyList())
+    val monitorRunDetail: StateFlow<AgentRunDetail?> = monitorFlow({ it.runDetail }, null)
+    val monitorRunningSteps: StateFlow<Map<String, String>> = monitorFlow({ it.runningSteps }, emptyMap())
+    val monitorLastUpdatedEpochMillis: StateFlow<Long?> = monitorFlow({ it.lastUpdated }, null)
+    val monitorStale: StateFlow<Boolean> = monitorFlow({ it.stale }, false)
+    val monitorAuthLost: StateFlow<Boolean> = monitorFlow({ it.authLost }, false)
 
-    private val _monitorRunDetail = MutableStateFlow<AgentRunDetail?>(null)
-    val monitorRunDetail: StateFlow<AgentRunDetail?> = _monitorRunDetail.asStateFlow()
+    /** Chips for the monitor's session row (visible chip highlighted). */
+    val monitorTabs: StateFlow<List<MonitorSessionTab>> = combine(
+        companionSessions.sessions,
+        companionSessions.visibleSessionId,
+    ) { _, _ -> companionSessions.tabs() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _runInjectInput = MutableStateFlow("")
     val runInjectInput: StateFlow<String> = _runInjectInput.asStateFlow()
@@ -103,42 +215,51 @@ class ChidoriViewModel(
     private val _runControlInProgress = MutableStateFlow(false)
     val runControlInProgress: StateFlow<Boolean> = _runControlInProgress.asStateFlow()
 
-    /** Current step text for RUNNING runs, keyed by runId (KMA-128). */
-    private val _monitorRunningSteps = MutableStateFlow<Map<String, String>>(emptyMap())
-    val monitorRunningSteps: StateFlow<Map<String, String>> = _monitorRunningSteps.asStateFlow()
-
-    private val _monitorLastUpdatedEpochMillis = MutableStateFlow<Long?>(null)
-    val monitorLastUpdatedEpochMillis: StateFlow<Long?> = _monitorLastUpdatedEpochMillis.asStateFlow()
-
-    private var monitorJob: Job? = null
-    private var detailRunId: String? = null
-    private var consecutivePollFailures = 0
-
-    // Background needs_you long-poll (KMA-288) — runs while the monitor is
-    // open, independent of the status/runs poll interval.
-    private var notifyJob: Job? = null
-    private var notifySince = 0L
+    /** Result of the last accept-edits call (P0-3), shown in the monitor until dismissed. */
+    private val _runEditsResult = MutableStateFlow<EditsResultSummary?>(null)
+    val runEditsResult: StateFlow<EditsResultSummary?> = _runEditsResult.asStateFlow()
 
     init {
         viewModelScope.launch {
+            coordinatorRepository.observeDiscoveryState()
+                .collect { _discoveryState.value = it }
+        }
+        viewModelScope.launch {
             coordinatorRepository.observeDiscoveredInstances()
-                .collect { _discoveredInstances.value = it }
+                .collect {
+                    _discoveredInstances.value = it
+                    refreshPairedEndpoints(it)
+                }
         }
         viewModelScope.launch {
             coordinatorRepository.observePairedInstances()
                 .collect { list ->
                     _pairedInstances.value = list
+                    refreshPairedEndpoints(_discoveredInstances.value)
+                    syncDesktopDetail(list)
+                    syncChatSessions(list)
+                    companionSessions.sync(list)
                     restoreMonitoredInstanceIfNeeded(list)
                     tryOpenPendingNeedsYou(list)
                     maybeOpenPendingRemoteChat(list)
                 }
         }
         coordinatorRepository.startDiscovery()
+        startLinkProbeLoop()
     }
+
+    /** Leases acquired by *this* ViewModel (scoped release on onCleared). */
+    private val heldMonitorLeases = mutableSetOf<String>()
 
     override fun onCleared() {
         super.onCleared()
         coordinatorRepository.stopDiscovery()
+        // The surface is gone for good (not a rotation): drop only this
+        // ViewModel's leases. Process-wide sessions, their cursors, backoff and
+        // the driver's polling stay alive for any other surface holding them,
+        // and for a later re-open.
+        heldMonitorLeases.toList().forEach { companionSessions.release(it) }
+        heldMonitorLeases.clear()
     }
 
     fun onManualHostChanged(value: String) {
@@ -151,26 +272,35 @@ class ChidoriViewModel(
         _manualPort.value = value.filter { it.isDigit() }
     }
 
+    /** Pairing from the Nearby list (plan §7 decision 5: auto-opens the monitor). */
     fun beginPairing(instance: DiscoveredInstance) {
+        startPairing(instance, PairingOrigin.NEARBY)
+    }
+
+    private fun startPairing(instance: DiscoveredInstance, origin: PairingOrigin) {
+        connectedSheetJob?.cancel()
+        val target = PairingTarget(
+            instanceId = instance.instanceId,
+            displayName = instance.displayName,
+            host = instance.host,
+            port = instance.port,
+            origin = origin,
+        )
         _pairingInProgressFor.value = instance.instanceId
         _lastPairingError.value = null
+        _pairingSheet.value = _pairingSheet.value.start(target)
         viewModelScope.launch {
             val result = coordinatorRepository.pairingManager.beginPairing(instance)
+            val active = (_pairingSheet.value as? PairingSheetState.Active)
+                ?.takeIf { it.target == target } ?: return@launch
             if (result.state == PairingState.PAIRING_IN_PROGRESS) {
-                // Begin succeeded: the desktop is now showing a code — open
-                // the entry dialog (collected as state by the screen).
-                _pairingCodeEntryFor.value = instance.instanceId
+                // Begin succeeded: the desktop is now showing a code.
+                _pairingSheet.value = active.beginSucceeded(result.pairingCodeHint)
             } else {
-                _lastPairingError.value = buildString {
-                    append("Could not reach ${instance.displayName}.")
-                    if (result.errorDetail != null) {
-                        append(' ')
-                        append(result.errorDetail)
-                    } else {
-                        append(" Check it's on the same network.")
-                    }
-                }
+                _lastPairingError.value =
+                    pairingFailureText(instance.displayName, result.errorDetail)
                 _pairingInProgressFor.value = null
+                _pairingSheet.value = PairingSheetState.Hidden
             }
         }
     }
@@ -180,8 +310,8 @@ class ChidoriViewModel(
      * gated behind mDNS working). The real instance_id isn't knowable
      * before first contact, so pairing starts under a deterministic
      * placeholder; PairingManager re-keys the record to the server-asserted
-     * id from `/pairing/confirm`. The code-entry dialog opens off
-     * [pairingCodeEntryFor] once begin succeeds (same as discovered pairing).
+     * id from `/pairing/confirm`. [PairingOrigin.MANUAL] keeps the hub and
+     * shows the pairing success banner instead of auto-opening the monitor.
      */
     fun beginManualPairing() {
         val host = _manualHost.value.trim()
@@ -195,29 +325,259 @@ class ChidoriViewModel(
             protocolVersion = ProtocolVersion.CURRENT,
             pairingRequired = true,
         )
-        beginPairing(placeholder)
+        startPairing(placeholder, PairingOrigin.MANUAL)
     }
 
-    fun confirmPairingCode(instanceId: InstanceId, code: String) {
-        viewModelScope.launch {
-            val result = coordinatorRepository.pairingManager.confirmPairingCode(instanceId, code)
-            _pairingInProgressFor.value = null
-            _pairingCodeEntryFor.value = null
-            if (result.state != PairingState.PAIRED) {
-                _lastPairingError.value = result.errorDetail
-                    ?: "Pairing code didn't match. Try again from the desktop app."
+    fun onPairingLinkInputChanged(value: String) {
+        _pairingLinkInput.value = value
+        _pairingLinkError.value = null
+    }
+
+    /**
+     * Single entry point for S6a paste, `chidori://pair` deep links and (later)
+     * S6b QR scan. Strict parse happens first — an invalid or secret-bearing
+     * link never reaches the network. Valid links confirm directly via
+     * [CoordinatorRepository.acceptPairingLink] with no `/pairing/begin`.
+     */
+    fun acceptPairingLink(raw: String) {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return
+        // Clear the field on every attempt so a secret-bearing link doesn't
+        // linger in Compose state (spec §2.3 step 5 / §3).
+        _pairingLinkInput.value = ""
+        _pairingLinkError.value = null
+        when (val parsed = PairingLink.parse(trimmed)) {
+            is PairingLinkResult.Invalid -> {
+                _pairingLinkError.value = parsed.message { getApplication<Application>().getString(it) }
+            }
+            is PairingLinkResult.Valid -> {
+                val link = parsed.link
+                if (link.isUnsupportedVersionHint()) {
+                    _pairingLinkError.value = getApplication<Application>().getString(
+                        R.string.pairing_link_error_version_mismatch,
+                        link.protocolVersion?.value.orEmpty(),
+                        ProtocolVersion.CURRENT.value,
+                    )
+                    return
+                }
+                val existing = _pairedInstances.value.firstOrNull { it.instanceId == link.instanceId }
+                if (existing != null && existing.pairingState == PairingState.PAIRED) {
+                    // Spec §2.2(7): never silently replace an existing token.
+                    _pendingReplaceLink.value = link
+                    return
+                }
+                submitPairingLink(link)
             }
         }
     }
 
-    /** Closes the code-entry dialog without confirming (user dismissed it). */
-    fun dismissPairingCodeEntry() {
-        _pairingCodeEntryFor.value = null
-        _pairingInProgressFor.value = null
+    /** Consumes the process-wide pending `chidori://pair` link from MainActivity. */
+    fun consumePairingLinkPending() {
+        val raw = PairingLinkPendingHold.take() ?: return
+        acceptPairingLink(raw)
     }
 
-    fun unpair(instanceId: InstanceId) {
+    fun confirmReplacePairingLink() {
+        val link = _pendingReplaceLink.value ?: return
+        _pendingReplaceLink.value = null
+        submitPairingLink(link)
+    }
+
+    fun dismissReplacePairingLink() {
+        _pendingReplaceLink.value = null
+    }
+
+    private fun submitPairingLink(link: PairingLink) {
+        connectedSheetJob?.cancel()
+        _pairingLinkError.value = null
+        _lastPairingError.value = null
+        _pairingInProgressFor.value = link.instanceId
+        _pairingSheet.value = PairingSheetState.Hidden.startLink(link)
         viewModelScope.launch {
+            val result = coordinatorRepository.acceptPairingLink(link)
+            val active = (_pairingSheet.value as? PairingSheetState.Active)
+                ?.takeIf { it.target.instanceId == link.instanceId && it.stage == PairingStage.CONFIRMING_LINK }
+                ?: return@launch
+            if (result.state == PairingState.PAIRED) {
+                _pairingSheet.value = active.linkConfirmSucceeded(result.protocolVersion)
+                _pairingInProgressFor.value = null
+                _desktopDetail.value = null
+                // Decision §7.5: LINK never auto-opens the monitor; show the hub banner.
+                _pairingSuccessMessage.value = getApplication<Application>().getString(
+                    R.string.chidori_pairing_success_banner,
+                    active.target.displayName,
+                )
+                connectedSheetJob?.cancel()
+                connectedSheetJob = viewModelScope.launch {
+                    delay(CONNECTED_STAGE_VISIBLE_MILLIS)
+                    if ((_pairingSheet.value as? PairingSheetState.Active)?.stage == PairingStage.CONNECTED) {
+                        _pairingSheet.value = PairingSheetState.Hidden
+                    }
+                }
+            } else {
+                _pairingInProgressFor.value = null
+                _pairingSheet.value = active.linkConfirmFailed(linkFailureText(link, result))
+            }
+        }
+    }
+
+    private fun linkFailureText(link: PairingLink, result: PairingAttemptResult): String {
+        val app = getApplication<Application>()
+        return when (result.linkFailure) {
+            PairingLinkFailure.EXPIRED_OR_USED ->
+                app.getString(R.string.pairing_link_failed_expired_or_used)
+            PairingLinkFailure.UNREACHABLE ->
+                app.getString(R.string.pairing_link_failed_unreachable, link.address)
+            PairingLinkFailure.OTHER -> when {
+                result.errorDetail?.contains("auth_token", ignoreCase = true) == true ->
+                    app.getString(R.string.pairing_link_failed_no_token)
+                else -> app.getString(R.string.pairing_link_failed_generic)
+            }
+            null -> app.getString(R.string.pairing_link_failed_generic)
+        }
+    }
+
+    fun confirmPairingCode(instanceId: InstanceId, code: String) {
+        val active = _pairingSheet.value as? PairingSheetState.Active ?: return
+        if (active.target.instanceId != instanceId || active.stage != PairingStage.ENTER_CODE) return
+        if (code.isBlank()) return
+        _pairingSheet.value = active.confirmStarted()
+        viewModelScope.launch {
+            val result = coordinatorRepository.pairingManager.confirmPairingCode(instanceId, code)
+            val current = (_pairingSheet.value as? PairingSheetState.Active)
+                ?.takeIf { it.target.instanceId == instanceId } ?: return@launch
+            if (result.state == PairingState.PAIRED) {
+                val target = current.target
+                _pairingSheet.value = current.confirmSucceeded(result.protocolVersion)
+                _pairingInProgressFor.value = null
+                // Re-pairing from the detail returns to the hub, where the
+                // success message and the refreshed row are visible.
+                _desktopDetail.value = null
+                val paired = _pairedInstances.value.firstOrNull { it.instanceId == instanceId }
+                    ?: PairedInstance(
+                        instanceId = instanceId,
+                        displayName = target.displayName,
+                        lastKnownHost = target.host,
+                        lastKnownPort = target.port,
+                        pairingState = PairingState.PAIRED,
+                    )
+                // Decision #5: only Nearby pairing auto-opens the monitor;
+                // manual entry keeps the existing success banner on the hub.
+                if (shouldAutoOpenMonitor(target.origin)) {
+                    openMonitor(paired)
+                } else if (shouldShowPairingSuccessBanner(target.origin)) {
+                    _pairingSuccessMessage.value = getApplication<Application>().getString(
+                        R.string.chidori_pairing_success_banner,
+                        target.displayName,
+                    )
+                }
+                connectedSheetJob?.cancel()
+                connectedSheetJob = viewModelScope.launch {
+                    delay(CONNECTED_STAGE_VISIBLE_MILLIS)
+                    if ((_pairingSheet.value as? PairingSheetState.Active)?.stage == PairingStage.CONNECTED) {
+                        _pairingSheet.value = PairingSheetState.Hidden
+                    }
+                }
+            } else {
+                // Keep the sheet on ENTER_CODE with an inline reason: a
+                // wrong/expired code can be retried without re-running
+                // /pairing/begin on the desktop.
+                _pairingSheet.value = current.confirmFailed(pairingCodeFailureText(result.errorDetail))
+            }
+        }
+    }
+
+    /** Back/outside dismissal of the sheet; leaves any unfinished record recoverable. */
+    fun dismissPairingSheet() {
+        val active = _pairingSheet.value as? PairingSheetState.Active ?: return
+        // Never abandon an in-flight handshake; CONNECTED/FAILED may be dismissed early.
+        if (active.stage == PairingStage.CONTACTING ||
+            active.stage == PairingStage.VERIFYING ||
+            active.stage == PairingStage.CONFIRMING_LINK
+        ) return
+        connectedSheetJob?.cancel()
+        _pairingSheet.value = PairingSheetState.Hidden
+        if (active.stage != PairingStage.CONNECTED) _pairingInProgressFor.value = null
+    }
+
+    /**
+     * Cleanly cancels an unfinished pairing: closes the sheet and removes the
+     * PAIRING_IN_PROGRESS record locally (with a best-effort DELETE via the
+     * existing /pairing/{id} endpoint, no new wire contract).
+     */
+    fun cancelPairing(instanceId: InstanceId) {
+        connectedSheetJob?.cancel()
+        if ((_pairingSheet.value as? PairingSheetState.Active)?.target?.instanceId == instanceId) {
+            _pairingSheet.value = PairingSheetState.Hidden
+        }
+        if (_pairingInProgressFor.value == instanceId) _pairingInProgressFor.value = null
+        unpair(instanceId)
+    }
+
+    /**
+     * Recovers an orphaned PAIRING_IN_PROGRESS row (or re-pairs an existing
+     * desktop): re-runs /pairing/begin against the stored endpoint so the
+     * desktop mints a fresh code and the staged sheet can drive it to CONNECTED.
+     */
+    fun resumePairing(instance: PairedInstance) {
+        startPairing(
+            DiscoveredInstance(
+                instanceId = instance.instanceId,
+                displayName = instance.displayName,
+                host = instance.lastKnownHost,
+                port = instance.lastKnownPort,
+                protocolVersion = ProtocolVersion.CURRENT,
+                pairingRequired = true,
+            ),
+            PairingOrigin.EXISTING,
+        )
+    }
+
+    fun dismissPairingSuccess() {
+        _pairingSuccessMessage.value = null
+    }
+
+    fun requestUnpair(instanceId: InstanceId) {
+        _unpairConfirmFor.value = instanceId
+    }
+
+    fun dismissUnpairConfirm() {
+        _unpairConfirmFor.value = null
+    }
+
+    fun confirmUnpair() {
+        val instanceId = _unpairConfirmFor.value ?: return
+        _unpairConfirmFor.value = null
+        unpair(instanceId)
+    }
+
+    /**
+     * Unpairs one desktop and drops every runtime trace of it (M7): its
+     * monitor session, chat session/socket, link chip, node registration,
+     * badge entry, held deep link and the transport's connection/chat
+     * entries. Other desktops are untouched.
+     */
+    fun unpair(instanceId: InstanceId) {
+        val id = instanceId.value
+        closeMonitorSession(instanceId)
+        if (_desktopDetail.value?.instanceId == instanceId) _desktopDetail.value = null
+        companionSessions.removeLink(id)
+        val chat = chatSessions.remove(id)
+        if (chat != null) {
+            if (chat === activeChat) setActiveChat(null)
+            chat.stopStreams()
+        }
+        clearNodeOffering(instanceId)
+        NeedsYouBadgeStore.remove(id)
+        NeedsYouPendingHold.discardFor(id)
+        // Posted alerts for this desktop would otherwise outlive the pairing
+        // (their deep link now leads nowhere).
+        NeedsYouNotification.cancelForDesktop(getApplication(), id)
+        probeScheduler.retryNow(id)
+        viewModelScope.launch {
+            // Transport entries outlive the paired row otherwise: a stale
+            // AUTH_LOST chip or a live chat socket for a desktop that is gone.
+            coordinatorRepository.disconnectDesktop(instanceId)
             coordinatorRepository.pairingManager.unpair(instanceId)
         }
     }
@@ -226,9 +586,301 @@ class ChidoriViewModel(
         _lastPairingError.value = null
     }
 
+    // --- Companion link probing -------------------------------------------
+
+    /** Called by the screen's Compose content: probes pause when it leaves. */
+    fun setCompanionLinksVisible(visible: Boolean) {
+        linksVisible = visible
+        if (visible) startLinkProbeLoop() else stopLinkProbeLoop()
+    }
+
+    private fun startLinkProbeLoop() {
+        if (!foreground || !linksVisible || probeJob?.isActive == true) return
+        while (probeWake.tryReceive().isSuccess) {
+            // drop stale wake-ups from a previous loop
+        }
+        probeJob = viewModelScope.launch {
+            while (isActive && foreground && linksVisible) {
+                scheduleDueProbes(this)
+                awaitProbeTick()
+            }
+        }
+    }
+
+    private fun stopLinkProbeLoop() {
+        probeJob?.cancel()
+        probeJob = null
+    }
+
+    private suspend fun awaitProbeTick() {
+        withTimeoutOrNull(PROBE_TICK_MILLIS) { probeWake.receive() }
+    }
+
+    // --- Foreground lifecycle (plan §7 decision 7) -------------------------
+
+    /**
+     * Resume hook (Fragment onResume / Compose ON_RESUME): restart every
+     * foreground-only loop and resync right away, so a network that came
+     * back while the app was away doesn't wait out a backoff delay.
+     */
+    fun onForeground() {
+        if (foreground) return
+        foreground = true
+        // Foreground resync: every backoff is forgotten, so desktops that
+        // failed while we were away are retried immediately (plan §7 decision 7).
+        probeScheduler.onForeground()
+        probeWake.trySend(Unit)
+        coordinatorRepository.startDiscovery()
+        if (linksVisible) startLinkProbeLoop()
+        // The process-wide driver resumes held sessions on App's foreground
+        // transition (resetting their failure budget and waking their loops);
+        // wake once more for surfaces resumed inside this ViewModel.
+        companionDriver.wakeAll()
+        // Chat is its own per-desktop surface (M4): resync the visible session
+        // even when no monitor is open.
+        activeChat?.let { session ->
+            session.backoff.reset()
+            updateChat(session) { it.copy(reconnectAttempt = 0) }
+            startChatStreams(session)
+        }
+    }
+
+    /** Pause hook: stop polling/streaming; state stays for an instant resync on return. */
+    fun onBackground() {
+        if (!foreground) return
+        foreground = false
+        probeScheduler.onBackground()
+        stopLinkProbeLoop()
+        coordinatorRepository.stopDiscovery()
+        // Monitor/needs-you loops are driven process-wide and gated by
+        // App.isAppInForeground / surface leases, so a screen pause (e.g.
+        // rotation) does not stop or restart them. Their state stays for an
+        // instant resync on return.
+        // Keep the conversation, draft and backoff; only the socket stops.
+        activeChat?.let { session ->
+            session.stopStreams()
+            _chatUi.value = session.state.value
+        }
+    }
+
+    /**
+     * M1: pick the next due probes with the scheduler (active first, per-desktop
+     * backoff, concurrency cap) and launch them. Each probe updates its own
+     * link chip and hands the outcome back to the scheduler, so one failing or
+     * slow desktop can't delay or starve the others.
+     */
+    private fun scheduleDueProbes(scope: CoroutineScope) {
+        // Only trusted records can answer an authenticated session; a
+        // NOT_PAIRED leftover must not show "Connected" just because
+        // /version is reachable.
+        val probeable = _pairedInstances.value.filter { it.probeable() }
+        val known = probeable.mapTo(mutableSetOf()) { it.instanceId.value }
+        companionSessions.pruneLinks(known)
+        if (probeable.isEmpty()) return
+        // Monitor sessions poll their own desktop; don't double-probe them.
+        val monitored = companionSessions.sessions.value.mapTo(mutableSetOf()) { it.instanceId }
+        val pairing = _pairingInProgressFor.value
+        val candidates = probeable
+            // The monitor already polls its instance; pairing owns its row.
+            .filter { it.instanceId.value !in monitored && it.instanceId != pairing }
+            .map { it.toProbeCandidate() }
+        probeScheduler
+            .select(System.currentTimeMillis(), candidates)
+            .forEach { launchProbe(scope, it) }
+    }
+
+    private fun PairedInstance.toProbeCandidate(): ProbeCandidate {
+        val link = companionSessions.linkStates.value[instanceId.value]
+        return ProbeCandidate(
+            instanceId = instanceId.value,
+            active = activeDesktop.value?.instanceId == instanceId,
+            needsYouCount = NeedsYouBadgeStore.countFor(instanceId.value),
+            lastCheckedAtEpochMillis = link?.lastCheckedAtEpochMillis,
+            lastUsedAtEpochMillis = lastUsedAtEpochMillis,
+            consecutiveFailures = link?.consecutiveFailures ?: 0,
+            state = link?.state ?: CompanionLinkState.DISCONNECTED,
+        )
+    }
+
+    private fun launchProbe(scope: CoroutineScope, candidate: ProbeCandidate) {
+        if (probeScheduler.isInFlight(candidate.instanceId)) return
+        val instance = _pairedInstances.value
+            .firstOrNull { it.instanceId.value == candidate.instanceId } ?: return
+        probeScheduler.onProbeStarted(candidate.instanceId)
+        scope.launch {
+            try {
+                probeLink(instance, candidate)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // probeLink already folds failures into the link state; one
+                // bad probe must never take the scheduler loop down.
+            } finally {
+                probeScheduler.onProbeCancelled(candidate.instanceId)
+            }
+        }
+    }
+
+    private fun PairedInstance.probeable(): Boolean =
+        pairingState == PairingState.PAIRED || pairingState == PairingState.REQUIRES_REPAIR
+
+    private suspend fun probeLink(instance: PairedInstance, candidate: ProbeCandidate) {
+        val id = instance.instanceId.value
+        val previous = companionSessions.linkStates.value[id]
+        val result = runCatching { coordinatorRepository.probeInstance(instance.instanceId) }
+        val now = System.currentTimeMillis()
+        val next = result.fold(
+            onSuccess = { offer ->
+                // The desktop answered: durable lastSeen (and the version it
+                // reported) even when that version turns out to be unsupported.
+                runCatching {
+                    coordinatorRepository.recordDesktopSeen(instance.instanceId, offer.recommended.value)
+                }
+                val mismatch = protocolUpdateDetail(offer)
+                if (mismatch != null) {
+                    linkWithVersionMismatch(previous, mismatch, now)
+                } else {
+                    linkAfterProbeSuccess(now)
+                }
+            },
+            onFailure = { failure ->
+                linkAfterProbeFailure(
+                    previous,
+                    describePollThrowable(failure),
+                    now,
+                    authLost = failure.isAuthLost(),
+                )
+            },
+        )
+        companionSessions.setLink(id, next)
+        probeScheduler.onProbeResult(now, candidate, next)
+        if (next.state == CompanionLinkState.AUTH_LOST) {
+            markAuthLost(instance.instanceId, next.detail)
+        }
+    }
+
+    /** "Reconnect" on a paired row: forget failures and probe right away. */
+    fun reconnectLink(instance: PairedInstance) {
+        if (!instance.probeable()) return
+        val id = instance.instanceId.value
+        companionSessions.removeLink(id)
+        probeScheduler.retryNow(id)
+        probeWake.trySend(Unit)
+        if (probeJob?.isActive != true) {
+            launchProbe(viewModelScope, instance.toProbeCandidate())
+        }
+    }
+
+    /**
+     * "Re-pair" for a record the desktop no longer trusts (instance_id
+     * changed / token revoked): re-runs the code handshake against the
+     * stored endpoint, so the user doesn't have to unpair first.
+     */
+    fun repairPairing(instance: PairedInstance) {
+        resumePairing(instance)
+    }
+
+    /**
+     * Stamps lastUsedAt (the durable active-desktop selection) whenever the
+     * user monitors or chats with a desktop; Room's emission then updates
+     * [activeDesktop] for every surface. Best-effort: a failed metadata write
+     * must not break the session the user just opened.
+     */
+    private fun markDesktopUsed(instanceId: InstanceId) {
+        viewModelScope.launch {
+            runCatching { coordinatorRepository.markDesktopUsed(instanceId) }
+        }
+    }
+
+    // --- Desktop detail (M3) ----------------------------------------------
+
+    /** Opens one paired desktop's detail; the row body is the only entry. */
+    fun openDesktopDetail(instance: PairedInstance) {
+        _desktopDetail.value =
+            _pairedInstances.value.firstOrNull { it.instanceId == instance.instanceId } ?: instance
+    }
+
+    fun closeDesktopDetail() {
+        _desktopDetail.value = null
+    }
+
+    /** Keeps the open detail on the current Room row; closes it if unpaired. */
+    private fun syncDesktopDetail(paired: List<PairedInstance>) {
+        _desktopDetail.value = _desktopDetail.value?.let { open ->
+            paired.firstOrNull { it.instanceId == open.instanceId }
+        }
+    }
+
+    /** Row radio / detail "Use for chat": stamp the durable active selection. */
+    fun setActiveDesktop(instance: PairedInstance) {
+        markDesktopUsed(instance.instanceId)
+    }
+
+    /**
+     * Detail "Chat": opens that desktop's own chat session (M4), independent
+     * of whichever monitor happens to be open.
+     */
+    fun openChatForDesktop(instance: PairedInstance) {
+        openChatFor(instance)
+    }
+
+    private fun updateMonitoredLink(instanceId: InstanceId, transform: (CompanionLinkInfo?) -> CompanionLinkInfo) {
+        companionSessions.updateLink(instanceId.value, transform)
+    }
+
+    /**
+     * One place for "the desktop no longer trusts this token": mark the link
+     * AUTH_LOST, park the monitor/chat surfaces in a re-pair state (never an
+     * endless reconnect), and flag the stored record so the row keeps saying
+     * Re-pair after a restart. Token storage is untouched.
+     */
+    private fun markAuthLost(instanceId: InstanceId, detail: String? = null) {
+        // Process-wide link/session/record update: survives ViewModel recreation.
+        viewModelScope.launch { companionDriver.markAuthLost(instanceId, detail) }
+        activeChat?.takeIf { it.instanceId == instanceId.value }?.let { session ->
+            updateChat(session) {
+                it.copy(
+                    authLost = true,
+                    connectionState = CoordinatorConnectionState.AUTH_LOST,
+                )
+            }
+        }
+    }
+
+    /**
+     * mDNS re-advertises a paired desktop at its current address; keep the
+     * stored endpoint fresh (DHCP moves desktops) so reconnect doesn't keep
+     * dialing an old IP. Re-probes immediately once the record changes.
+     */
+    private fun refreshPairedEndpoints(discovered: List<DiscoveredInstance>) {
+        val pairedIds = _pairedInstances.value.mapTo(mutableSetOf()) { it.instanceId.value }
+        discovered.filter { it.instanceId.value in pairedIds }.forEach { instance ->
+            val key = "${instance.instanceId.value}@${instance.host}:${instance.port}"
+            if (!refreshedEndpoints.add(key)) return@forEach
+            viewModelScope.launch {
+                if (coordinatorRepository.refreshPairedEndpoint(instance)) {
+                    _pairedInstances.value
+                        .firstOrNull { it.instanceId == instance.instanceId }
+                        ?.let { reconnectLink(it) }
+                }
+            }
+        }
+    }
+
     // --- Node mode (protocol §2.5) ----------------------------------------
-    private val _nodeOffering = MutableStateFlow(false)
-    val nodeOffering: StateFlow<Boolean> = _nodeOffering.asStateFlow()
+    /**
+     * Per-desktop node-offering map (M7): true while this phone offers its
+     * model to that desktop. The node host still serves one registration at a
+     * time (plan §9), so enabling another desktop replaces the offering one
+     * instead of pretending two are active.
+     */
+    private val _nodeOffering = MutableStateFlow<Map<InstanceId, Boolean>>(emptyMap())
+    val nodeOffering: StateFlow<Map<InstanceId, Boolean>> = _nodeOffering.asStateFlow()
+
+    /** The single desktop currently offering, for chip/switch labels. */
+    val nodeOfferingFor: StateFlow<InstanceId?> = _nodeOffering
+        .map { offeringDesktop(it) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private val _nodeOfferError = MutableStateFlow<String?>(null)
     val nodeOfferError: StateFlow<String?> = _nodeOfferError.asStateFlow()
@@ -246,25 +898,54 @@ class ChidoriViewModel(
                 NodeInferenceHub.hasLoadedModel.value,
         )
 
+    /** Monitor toggle: offers to the desktop whose monitor session is visible. */
     fun setNodeOffering(enabled: Boolean) {
-        val instance = _monitoredInstance.value ?: return
-        if (!_nodeOffering.value && !enabled) return
-        if (_nodeOffering.value == enabled) return
+        val instanceId = companionSessions.visibleSession()?.instance?.instanceId ?: return
+        setNodeOfferingFor(instanceId, enabled)
+    }
+
+    /**
+     * Toggles one desktop's offer. Only that desktop (or the one being
+     * replaced) is registered/unregistered: leaving a detail screen is not a
+     * toggle and never unregisters anything, and the monitor switch reads the
+     * same map so the two surfaces always agree.
+     */
+    fun setNodeOfferingFor(instanceId: InstanceId, enabled: Boolean) {
+        val toggle = toggleNodeOffering(_nodeOffering.value, instanceId, enabled)
+        if (toggle.isNoOp) return
         viewModelScope.launch {
-            if (enabled) {
-                _nodeOfferError.value = null
-                coordinatorRepository.nodeRegistration.registerAsNode(instance.instanceId)
-                    .onSuccess { _nodeOffering.value = true }
-                    .onFailure {
-                        _nodeOffering.value = false
-                        _nodeOfferError.value = it.message ?: "Could not offer as node"
-                    }
-            } else {
-                coordinatorRepository.nodeRegistration.unregisterAsNode(instance.instanceId)
-                _nodeOffering.value = false
-                _nodeOfferError.value = null
+            _nodeOfferError.value = null
+            toggle.unregister.forEach { replaced ->
+                coordinatorRepository.nodeRegistration.unregisterAsNode(replaced)
+                _nodeOffering.value = _nodeOffering.value - replaced
             }
+            if (toggle.register == null) {
+                _nodeOffering.value = toggle.next
+                return@launch
+            }
+            // No optimistic "on": only a successful register may show the
+            // switch as offering.
+            _nodeOffering.value = _nodeOffering.value - instanceId
+            coordinatorRepository.nodeRegistration.registerAsNode(instanceId)
+                .onSuccess { _nodeOffering.value = _nodeOffering.value + (instanceId to true) }
+                .onFailure {
+                    _nodeOffering.value = _nodeOffering.value + (instanceId to false)
+                    _nodeOfferError.value = it.message ?: "Could not offer as node"
+                }
         }
+    }
+
+    /**
+     * Drops one desktop's offering without touching another's: unregisters the
+     * node only when that desktop was the registered one (close/unpair path).
+     */
+    private fun clearNodeOffering(instanceId: InstanceId) {
+        val wasOffering = _nodeOffering.value[instanceId] == true
+        if (_nodeOffering.value.containsKey(instanceId)) {
+            _nodeOffering.value = _nodeOffering.value - instanceId
+        }
+        if (!wasOffering) return
+        viewModelScope.launch { coordinatorRepository.nodeRegistration.unregisterAsNode(instanceId) }
     }
 
     fun dismissNodeOfferError() {
@@ -272,193 +953,148 @@ class ChidoriViewModel(
     }
 
     /**
-     * Open the status/run monitor for [instance] and start polling. WIRE_CONTRACT.md's
-     * v1 draft has no status/run push socket (only remote chat gets one, Phase 3), so
-     * this polls on [POLL_INTERVAL_MILLIS] while the monitor is open. Re-selecting the
-     * already-monitored instance is a no-op so the poll loop isn't restarted.
+     * Opens (or switches to) [instance]'s monitor session and starts its
+     * polling. Up to [MAX_MONITOR_SESSIONS] desktops are monitored at once:
+     * the visible one polls at 3 s, the others at 15 s while the monitor is
+     * open (plan §2.5/§4.2). Re-opening an existing session keeps its runs,
+     * cursor and failure streak instead of resetting them.
      */
-    fun openMonitor(instance: PairedInstance) {
-        if (_monitoredInstance.value?.instanceId == instance.instanceId) return
-        _monitoredInstance.value = instance
+    fun openMonitor(instance: PairedInstance, markUsed: Boolean = true) {
+        val session = companionSessions.open(instance) ?: return
         savedStateHandle[KEY_MONITORED_INSTANCE_ID] = instance.instanceId.value
-        _monitorStatus.value = null
-        _monitorStatusMessage.value = null
-        _monitorRuns.value = emptyList()
-        _monitorRunDetail.value = null
-        _monitorRunningSteps.value = emptyMap()
-        _monitorLastUpdatedEpochMillis.value = null
-        detailRunId = null
-        consecutivePollFailures = 0
-        monitorJob?.cancel()
-        monitorJob = viewModelScope.launch {
-            while (isActive) {
-                pollMonitorOnce(instance.instanceId)
-                delay(POLL_INTERVAL_MILLIS)
-            }
+        // Monitoring is a "use": it stamps the durable active selection
+        // (except for deep links, which must not move the chat selection).
+        if (markUsed) markDesktopUsed(instance.instanceId)
+        if (!companionSessions.isHeld(session.instanceId)) {
+            companionSessions.acquire(session.instanceId)
+            heldMonitorLeases.add(session.instanceId)
         }
-        startNeedsYouLoop(instance.instanceId)
+        // The process-wide driver starts/owns this session's monitor and
+        // needs-you loops from its lease; waking all sessions makes the newly
+        // visible one speed up to 3 s and demoted ones slow to 15 s.
+        companionDriver.wakeAll()
+        // S4: negotiate the protocol version on connect so "update required"
+        // (protocol §2.3) and auth-lost can actually surface.
+        viewModelScope.launch { negotiateConnection(instance.instanceId) }
     }
 
-    private suspend fun pollMonitorOnce(instanceId: InstanceId) {
-        val statusResult = runCatching { coordinatorRepository.getStatus(instanceId) }
-        val runsResult = runCatching { coordinatorRepository.listRuns(instanceId) }
-        when (
-            val evaluation = evaluateMonitorPoll(
-                consecutivePollFailures,
-                statusResult,
-                runsResult,
-                POLL_FAILURES_BEFORE_DISCONNECT,
-            )
-        ) {
-            is MonitorPollEvaluation.Unreachable -> {
-                consecutivePollFailures = evaluation.consecutiveFailures
-                if (evaluation.disconnected) {
-                    _monitorStatus.value = CoordinatorStatus.DISCONNECTED
-                }
-                _monitorStatusMessage.value = evaluation.message
-                return
-            }
-            is MonitorPollEvaluation.Connected -> {
-                consecutivePollFailures = 0
-                evaluation.status?.let { info ->
-                    _monitorStatus.value = info.status
-                    _monitorStatusMessage.value = evaluation.warningMessage ?: info.errorMessage
-                }
-                evaluation.runs?.let { runs ->
-                    _monitorRuns.value = runs
-                    NeedsYouBadgeStore.setCount(
-                        runs.count { it.state == AgentRunState.NEEDS_YOU },
-                    )
-                    val fromList = runningStepsFromRuns(runs)
-                    _monitorRunningSteps.value = fromList
-                    refreshRunningSteps(instanceId, runs.filter { it.currentStep.isNullOrBlank() })
-                }
-            }
-        }
-        _monitorLastUpdatedEpochMillis.value = System.currentTimeMillis()
-        val openId = detailRunId
-        if (openId != null) {
-            runCatching {
-                coordinatorRepository.getRunDetail(instanceId, openId)
-            }.onSuccess { detail ->
-                _monitorRunDetail.value = detail
-                if (detail.summary.state == AgentRunState.RUNNING) {
-                    detail.currentStep?.takeIf { it.isNotBlank() }?.let { step ->
-                        _monitorRunningSteps.value =
-                            _monitorRunningSteps.value + (openId to step)
-                    }
-                }
-            }.onFailure { e ->
-                _monitorStatusMessage.value = describePollThrowable(e)
-            }
-        }
-    }
-
-    private suspend fun refreshRunningSteps(instanceId: InstanceId, runs: List<AgentRunSummary>) {
-        val running = runs.filter { it.state == AgentRunState.RUNNING }.take(MAX_RUNNING_STEP_FETCHES)
-        if (running.isEmpty()) return
-        val steps = _monitorRunningSteps.value.toMutableMap()
-        for (run in running) {
-            runCatching {
-                coordinatorRepository.getRunDetail(instanceId, run.runId)
-            }.onSuccess { detail ->
-                val step = detail.currentStep?.takeIf { it.isNotBlank() } ?: return@onSuccess
-                steps[run.runId] = step
-            }.onFailure { e ->
-                _monitorStatusMessage.value = describePollThrowable(e)
-            }
-        }
-        _monitorRunningSteps.value = steps
+    /** Switches the visible monitor chip; the poll cadences follow. */
+    fun selectMonitorSession(instanceId: String) {
+        if (!companionSessions.select(instanceId)) return
+        savedStateHandle[KEY_MONITORED_INSTANCE_ID] = instanceId
+        companionDriver.wakeAll()
     }
 
     /**
-     * Background long-poll for needs_you run events (KMA-288). Advances
-     * `since = page.cursor` after every response (an empty page keeps the
-     * cursor, so blind assignment is correct) and dispatches only
-     * needs_you events to the system-notification poster. wait_ms stays
-     * well inside the desktop's 30 s long-poll clamp, and the API derives
-     * a per-call read timeout above wait_ms (KMA-288 contract item 4).
-     * Any failure (stale token, desktop gone) backs off and retries.
+     * Closes the visible monitor session (back / its chip's X). Scoped to that
+     * desktop: the other open sessions keep their jobs and state, and when any
+     * remain the next one becomes visible instead of leaving the monitor.
      */
-    private fun startNeedsYouLoop(instanceId: InstanceId) {
-        notifyJob?.cancel()
-        notifySince = 0L
-        notifyJob = viewModelScope.launch {
-            while (isActive) {
-                try {
-                    val page = coordinatorRepository.pollNotifications(
-                        instanceId,
-                        notifySince,
-                        NEEDS_YOU_WAIT_MS,
-                    )
-                    notifySince = page.cursor
-                    val dispatched = dispatchNeedsYou(page.events, notifier = { runId, reason ->
-                        NeedsYouNotification.post(
-                            getApplication(),
-                            instanceId.value,
-                            runId,
-                            reason,
-                        )
-                    })
-                    if (dispatched > 0) {
-                        NeedsYouBadgeStore.bump(dispatched)
-                    }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (failure: Exception) {
-                    delay(NEEDS_YOU_RETRY_DELAY_MS)
-                }
-            }
-        }
+    fun closeMonitor() {
+        val session = companionSessions.visibleSession() ?: return
+        closeMonitorSession(session.instance.instanceId)
     }
 
-    fun closeMonitor() {
-        val offered = _monitoredInstance.value
-        if (_nodeOffering.value && offered != null) {
-            viewModelScope.launch {
-                coordinatorRepository.nodeRegistration.unregisterAsNode(offered.instanceId)
-            }
-            _nodeOffering.value = false
+    /** Closes exactly one desktop's monitor session (chip X / unpair). */
+    fun closeMonitorSession(instanceId: InstanceId) {
+        val id = instanceId.value
+        val session = companionSessions.close(id) ?: return
+        heldMonitorLeases.remove(id)
+        // Node offering is per desktop (M7): closing one monitor never
+        // unregisters another desktop's node.
+        clearNodeOffering(instanceId)
+        if (activeChat?.instanceId == id) closeChat()
+        val visible = companionSessions.visibleSessionId.value
+        if (visible != null) {
+            savedStateHandle[KEY_MONITORED_INSTANCE_ID] = visible
+            // The promoted session moves from the 15 s cadence to 3 s.
+            companionSessions.sessions.value.forEach { it.requestWake() }
+        } else {
+            savedStateHandle.remove<String>(KEY_MONITORED_INSTANCE_ID)
+            _runInjectInput.value = ""
+            _runEditsResult.value = null
         }
-        closeChat()
-        monitorJob?.cancel()
-        monitorJob = null
-        notifyJob?.cancel()
-        notifyJob = null
-        detailRunId = null
-        consecutivePollFailures = 0
-        _monitoredInstance.value = null
-        savedStateHandle.remove<String>(KEY_MONITORED_INSTANCE_ID)
-        _monitorStatus.value = null
-        _monitorStatusMessage.value = null
-        _monitorRuns.value = emptyList()
-        _monitorRunDetail.value = null
-        _monitorRunningSteps.value = emptyMap()
-        _monitorLastUpdatedEpochMillis.value = null
     }
 
     /**
      * After process death / config change, reopen the monitor for the last
      * selected paired instance so the chat entry stays reachable (KMA-98).
+     * Only the active desktop's monitor is restored: the other chips are
+     * in-memory and reappear as "not opened" (plan §2.5).
      */
     private fun restoreMonitoredInstanceIfNeeded(paired: List<PairedInstance>) {
-        if (_monitoredInstance.value != null || paired.isEmpty()) return
-        val savedId = savedStateHandle.get<String>(KEY_MONITORED_INSTANCE_ID)
-        val match = if (savedId != null) {
-            paired.firstOrNull { it.instanceId.value == savedId } ?: paired.first()
-        } else {
-            return
-        }
+        if (companionSessions.sessions.value.isNotEmpty() || paired.isEmpty()) return
+        val savedId = savedStateHandle.get<String>(KEY_MONITORED_INSTANCE_ID) ?: return
+        // Applying the saved id once also stamps lastUsedAt, so the
+        // selection survives the next cold start without saved state.
+        val match = paired.firstOrNull { it.instanceId.value == savedId }
+            ?: resolveActiveDesktop(paired)
+            ?: paired.first()
         openMonitor(match)
     }
 
+    /**
+     * "Retry now" on the visible monitor: forget that session's failure
+     * streak and backoff (including a parked auth-lost loop), mark the row
+     * retrying and poll immediately. Other sessions are untouched.
+     */
+    fun reconnectMonitor() {
+        val session = companionSessions.visibleSession() ?: return
+        val instanceId = session.instance.instanceId
+        session.resetFailures()
+        session.authLost.value = false
+        session.statusMessage.value = null
+        updateMonitoredLink(instanceId) { previous ->
+            (previous ?: CompanionLinkInfo()).copy(state = CompanionLinkState.RECONNECTING)
+        }
+        companionDriver.retry(instanceId.value)
+        viewModelScope.launch { negotiateConnection(instanceId) }
+    }
+
+    /**
+     * S4: run the existing protocol negotiation (GET /version, protocol §2.3)
+     * against a desktop we're connecting to, then fold its answer into the
+     * same link state the Companion rows and monitor use. This is what makes
+     * UNSUPPORTED_VERSION ("update required") and AUTH_LOST visible instead
+     * of staying inside the API's in-memory connection map.
+     */
+    private suspend fun negotiateConnection(instanceId: InstanceId) {
+        val negotiated = runCatching {
+            coordinatorRepository.negotiateProtocolVersion(instanceId)
+        }.getOrNull() ?: return
+        val state = coordinatorRepository.observeConnectionState(instanceId).first()
+        val now = System.currentTimeMillis()
+        when (state) {
+            CoordinatorConnectionState.CONNECTED -> {
+                updateMonitoredLink(instanceId) { linkAfterProbeSuccess(now) }
+                runCatching {
+                    coordinatorRepository.recordDesktopConnected(instanceId, negotiated.value)
+                }
+            }
+
+            CoordinatorConnectionState.UNSUPPORTED_VERSION -> {
+                val detail = unsupportedVersionDetail(negotiated)
+                updateMonitoredLink(instanceId) { previous ->
+                    linkWithVersionMismatch(previous, detail, now)
+                }
+                companionSessions.sessionFor(instanceId.value)?.statusMessage?.value = detail
+            }
+
+            CoordinatorConnectionState.AUTH_LOST -> markAuthLost(instanceId)
+
+            CoordinatorConnectionState.CONNECTING,
+            CoordinatorConnectionState.DISCONNECTED -> Unit
+        }
+    }
+
     fun openRunDetail(runId: String) {
-        val instanceId = _monitoredInstance.value?.instanceId ?: return
-        detailRunId = runId
+        val session = companionSessions.visibleSession() ?: return
+        val instanceId = session.instance.instanceId
+        session.detailRunId = runId
         viewModelScope.launch {
             runCatching { coordinatorRepository.getRunDetail(instanceId, runId) }
-                .onSuccess { _monitorRunDetail.value = it }
-                .onFailure { e -> _monitorStatusMessage.value = describePollThrowable(e) }
+                .onSuccess { session.runDetail.value = it }
+                .onFailure { e -> session.statusMessage.value = describePollThrowable(e) }
         }
     }
 
@@ -470,6 +1106,9 @@ class ChidoriViewModel(
     fun consumeNeedsYouPending() {
         tryOpenPendingNeedsYou(_pairedInstances.value)
         maybeOpenPendingRemoteChat(_pairedInstances.value)
+        // Same resume/entry hook consumes a chidori://pair deep link held by
+        // MainActivity (phone Fragment and tablet detail pane both call this).
+        consumePairingLinkPending()
     }
 
     /** Hub "Ask desktop" — open first paired monitor + remote chat. */
@@ -480,7 +1119,9 @@ class ChidoriViewModel(
             ChidoriPendingOpen.openRemoteChat = true
             return
         }
-        val target = _monitoredInstance.value ?: paired.first()
+        val target = companionSessions.visibleSession()?.instance
+            ?: activeDesktop.value
+            ?: paired.first()
         openMonitor(target)
         openChat()
     }
@@ -489,19 +1130,24 @@ class ChidoriViewModel(
      * Open the paired monitor for [link] and select the run detail so
      * approve/reject is one tap from the notification (KMA-288 follow-on).
      * Does not touch pairing — only consumes an already-paired instance id.
+     * The deep link opens the desktop it came from without moving the active
+     * chat selection (plan §5.5), and a link whose desktop was unpaired in the
+     * meantime is discarded instead of being held forever.
      */
     private fun tryOpenPendingNeedsYou(paired: List<PairedInstance>) {
         if (paired.isEmpty()) return
         val ids = paired.mapTo(mutableSetOf()) { it.instanceId.value }
+        NeedsYouPendingHold.discardIfUnpaired(ids)
         val link = NeedsYouPendingHold.takeIfResolved(ids) ?: return
         val match = paired.firstOrNull { it.instanceId.value == link.instanceId } ?: return
-        openMonitor(match)
+        openMonitor(match, markUsed = false)
         openRunDetail(link.runId)
     }
 
     fun dismissRunDetail() {
-        detailRunId = null
-        _monitorRunDetail.value = null
+        val session = companionSessions.visibleSession() ?: return
+        session.detailRunId = null
+        session.runDetail.value = null
         _runInjectInput.value = ""
     }
 
@@ -510,21 +1156,23 @@ class ChidoriViewModel(
     }
 
     fun stopRun() {
-        val instanceId = _monitoredInstance.value?.instanceId ?: return
-        val runId = detailRunId ?: return
+        val session = companionSessions.visibleSession() ?: return
+        val instanceId = session.instance.instanceId
+        val runId = session.detailRunId ?: return
         if (_runControlInProgress.value) return
         viewModelScope.launch {
             _runControlInProgress.value = true
             runCatching { coordinatorRepository.cancelRun(instanceId, runId) }
-                .onSuccess { refreshRunDetail(instanceId, runId) }
-                .onFailure { e -> _monitorStatusMessage.value = describePollThrowable(e) }
+                .onSuccess { refreshRunDetail(session, runId) }
+                .onFailure { e -> session.statusMessage.value = describePollThrowable(e) }
             _runControlInProgress.value = false
         }
     }
 
     fun injectRunMessage() {
-        val instanceId = _monitoredInstance.value?.instanceId ?: return
-        val runId = detailRunId ?: return
+        val session = companionSessions.visibleSession() ?: return
+        val instanceId = session.instance.instanceId
+        val runId = session.detailRunId ?: return
         val text = _runInjectInput.value.trim()
         if (text.isEmpty() || _runControlInProgress.value) return
         viewModelScope.launch {
@@ -532,9 +1180,9 @@ class ChidoriViewModel(
             runCatching { coordinatorRepository.injectRunMessage(instanceId, runId, text) }
                 .onSuccess {
                     _runInjectInput.value = ""
-                    refreshRunDetail(instanceId, runId)
+                    refreshRunDetail(session, runId)
                 }
-                .onFailure { e -> _monitorStatusMessage.value = describePollThrowable(e) }
+                .onFailure { e -> session.statusMessage.value = describePollThrowable(e) }
             _runControlInProgress.value = false
         }
     }
@@ -561,13 +1209,14 @@ class ChidoriViewModel(
 
     /** Workflow-engine id from open detail / list row; else companion runId. */
     private fun workflowRunIdForGate(runId: String): String {
-        val fromDetail = _monitorRunDetail.value?.summary
+        val session = companionSessions.visibleSession()
+        val fromDetail = session?.runDetail?.value?.summary
             ?.takeIf { it.runId == runId }
             ?.workflowRunId
             ?.takeIf { it.isNotBlank() }
         if (fromDetail != null) return fromDetail
-        val fromList = _monitorRuns.value
-            .firstOrNull { it.runId == runId }
+        val fromList = session?.runs?.value
+            ?.firstOrNull { it.runId == runId }
             ?.workflowRunId
             ?.takeIf { it.isNotBlank() }
         return fromList ?: runId
@@ -576,12 +1225,17 @@ class ChidoriViewModel(
     /**
      * Accept a proposed edit set for the open run (KMA-288). Companion detail
      * does not yet carry the edit list, so this posts an empty ApplyEditsRequest
-     * (desktop applies nothing) until the wire grows an edits payload — still
-     * exercises the authenticated accept route from the phone.
+     * (desktop applies no fabricated edits) and surfaces the response's
+     * `applied` / `failed` lists in [runEditsResult] instead of discarding them.
      */
     fun acceptRunEdits() {
         runGateAction { instanceId, runId ->
-            coordinatorRepository.acceptRunEdits(instanceId, runId, ApplyEditsRequest(edits = emptyList()))
+            val result = coordinatorRepository.acceptRunEdits(
+                instanceId,
+                runId,
+                ApplyEditsRequest(edits = emptyList()),
+            )
+            _runEditsResult.value = summarizeApplyEdits(result)
         }
     }
 
@@ -592,25 +1246,30 @@ class ChidoriViewModel(
         }
     }
 
-    private fun runGateAction(block: suspend (InstanceId, String) -> Unit) {
-        val instanceId = _monitoredInstance.value?.instanceId ?: return
-        val runId = detailRunId ?: return
+    fun dismissRunEditsResult() {
+        _runEditsResult.value = null
+    }
+
+    private fun <T> runGateAction(block: suspend (InstanceId, String) -> T) {
+        val session = companionSessions.visibleSession() ?: return
+        val instanceId = session.instance.instanceId
+        val runId = session.detailRunId ?: return
         if (_runControlInProgress.value) return
         viewModelScope.launch {
             _runControlInProgress.value = true
             runCatching { block(instanceId, runId) }
                 .onSuccess {
-                    refreshRunDetail(instanceId, runId)
-                    pollMonitorOnce(instanceId)
+                    refreshRunDetail(session, runId)
+                    companionDriver.wake(session.instanceId)
                 }
-                .onFailure { e -> _monitorStatusMessage.value = describePollThrowable(e) }
+                .onFailure { e -> session.statusMessage.value = describePollThrowable(e) }
             _runControlInProgress.value = false
         }
     }
 
-    private suspend fun refreshRunDetail(instanceId: InstanceId, runId: String) {
-        runCatching { coordinatorRepository.getRunDetail(instanceId, runId) }
-            .onSuccess { _monitorRunDetail.value = it }
+    private suspend fun refreshRunDetail(session: MonitorSession, runId: String) {
+        runCatching { coordinatorRepository.getRunDetail(session.instance.instanceId, runId) }
+            .onSuccess { session.runDetail.value = it }
     }
 
     // --- Remote chat (PRD.md §6.4) -----------------------------------------
@@ -619,64 +1278,170 @@ class ChidoriViewModel(
     // properties — PRD §6.4/§7). Messages live in memory for the lifetime of
     // the open chat only; the desktop side owns durable history in v1.
 
-    private val _chatOpen = MutableStateFlow(false)
-    val chatOpen: StateFlow<Boolean> = _chatOpen.asStateFlow()
+    // One chat session per desktop (M4), keyed by instance id. The visible
+    // session is mirrored into [_chatUi]; hidden sessions keep their messages,
+    // draft and backoff without holding a socket.
+    private val chatSessions = ChatSessionRegistry()
+    private var activeChat: ChatSession? = null
 
-    private val _chatMessages = MutableStateFlow<List<RemoteChatMessage>>(emptyList())
-    val chatMessages: StateFlow<List<RemoteChatMessage>> = _chatMessages.asStateFlow()
-
-    private val _chatConnectionState =
-        MutableStateFlow(CoordinatorConnectionState.DISCONNECTED)
-    val chatConnectionState: StateFlow<CoordinatorConnectionState> = _chatConnectionState.asStateFlow()
-
-    private val _chatInput = MutableStateFlow("")
-    val chatInput: StateFlow<String> = _chatInput.asStateFlow()
-
-    private val _chatAwaitingReply = MutableStateFlow(false)
-    val chatAwaitingReply: StateFlow<Boolean> = _chatAwaitingReply.asStateFlow()
-
-    private var chatStreamJob: Job? = null
-    private var chatConnectionJob: Job? = null
+    private val _chatUi = MutableStateFlow(ChatUiState())
+    val chatUi: StateFlow<ChatUiState> = _chatUi.asStateFlow()
 
     fun onChatInputChanged(value: String) {
-        _chatInput.value = value
+        val session = activeChat ?: return
+        updateChat(session) { it.copy(input = value) }
     }
 
     /** Opens the chat surface for the currently monitored instance. */
     fun openChat() {
-        val instance = _monitoredInstance.value ?: return
-        if (_chatOpen.value) return
-        _chatOpen.value = true
-        _chatMessages.value = emptyList()
-        _chatAwaitingReply.value = false
-        chatConnectionJob = viewModelScope.launch {
-            coordinatorRepository.observeConnectionState(instance.instanceId)
-                .collect { _chatConnectionState.value = it }
+        val instance = companionSessions.visibleSession()?.instance ?: return
+        openChatFor(instance)
+    }
+
+    private fun openChatFor(instance: PairedInstance) {
+        markDesktopUsed(instance.instanceId)
+        val current = activeChat
+        if (current != null && current.instanceId == instance.instanceId.value) return
+        // Switching desktops closes the previous socket but keeps that
+        // desktop's conversation, draft and backoff for its next visit.
+        current?.stopStreams()
+        val session = chatSessions.sessionFor(instance)
+        setActiveChat(session)
+        startChatStreams(session)
+        viewModelScope.launch { negotiateConnection(instance.instanceId) }
+    }
+
+    /** Mirrors the visible session into the UI snapshot; hidden sessions keep their own state. */
+    private fun setActiveChat(session: ChatSession?) {
+        activeChat = session
+        _chatUi.value = session?.state?.value ?: ChatUiState()
+    }
+
+    private fun updateChat(session: ChatSession, transform: (ChatUiState) -> ChatUiState) {
+        session.update(transform)
+        if (session === activeChat) _chatUi.value = session.state.value
+    }
+
+    /** Keeps open sessions' records fresh and drops sessions for unpaired desktops. */
+    private fun syncChatSessions(paired: List<PairedInstance>) {
+        chatSessions.sync(paired)
+        val active = activeChat
+        if (active != null && chatSessions.get(active.instanceId) == null) {
+            setActiveChat(null)
+        } else {
+            active?.let { _chatUi.value = it.state.value }
         }
-        chatStreamJob = viewModelScope.launch {
-            // The flow completes when the socket drops (see CoordinatorApi);
-            // leave the surface open showing DISCONNECTED rather than
-            // auto-closing — PRD §6.4's graceful-degradation requirement.
-            runCatching {
-                coordinatorRepository.observeRemoteChat(instance.instanceId)
-                    .collect { message ->
-                        _chatMessages.value = coalesceRemoteChat(_chatMessages.value, message)
-                        if (!message.fromUser) _chatAwaitingReply.value = false
+    }
+
+    /**
+     * Owns one logical chat stream per desktop: collect the socket flow, and
+     * when it drops reconnect with this session's exponential backoff + jitter
+     * while the surface stays open (PRD §6.4). A 401/403 parks it as
+     * auth-lost instead of retrying a token that can never work.
+     */
+    private fun startChatStreams(session: ChatSession) {
+        val instance = session.instance
+        session.connectionJob?.cancel()
+        session.connectionJob = viewModelScope.launch {
+            coordinatorRepository.observeConnectionState(instance.instanceId)
+                .collect { state ->
+                    updateChat(session) { it.copy(connectionState = state) }
+                    when (state) {
+                        CoordinatorConnectionState.CONNECTED -> {
+                            session.backoff.reset()
+                            updateChat(session) { it.copy(reconnectAttempt = 0, authLost = false) }
+                        }
+
+                        CoordinatorConnectionState.AUTH_LOST -> {
+                            updateChat(session) { it.copy(authLost = true) }
+                            markAuthLost(instance.instanceId)
+                        }
+
+                        else -> Unit
                     }
+                }
+        }
+        session.streamJob?.cancel()
+        while (session.wake.tryReceive().isSuccess) {
+            // drop stale wake-ups from the previous socket
+        }
+        session.streamJob = viewModelScope.launch {
+            while (isActive && activeChat === session) {
+                runCatching {
+                    coordinatorRepository.observeRemoteChat(instance.instanceId)
+                        .collect { message ->
+                            updateChat(session) { current ->
+                                current.copy(
+                                    messages = coalesceRemoteChat(current.messages, message),
+                                    awaitingReply = if (!message.fromUser) {
+                                        false
+                                    } else {
+                                        current.awaitingReply
+                                    },
+                                )
+                            }
+                        }
+                }
+                if (!isActive || activeChat !== session) break
+                val current = session.state.value
+                if (current.authLost ||
+                    current.connectionState == CoordinatorConnectionState.AUTH_LOST
+                ) {
+                    updateChat(session) { it.copy(authLost = true) }
+                    break
+                }
+                updateChat(session) {
+                    it.copy(
+                        reconnectAttempt = it.reconnectAttempt + 1,
+                        connectionState = CoordinatorConnectionState.CONNECTING,
+                    )
+                }
+                awaitChatDelay(session, session.backoff.nextDelayMillis())
             }
         }
     }
 
+    private suspend fun awaitChatDelay(session: ChatSession, millis: Long) {
+        if (millis <= 0L) return
+        withTimeoutOrNull(millis) { session.wake.receive() }
+    }
+
+    /** "Retry now" on the chat reconnect banner: skip the remaining backoff. */
+    fun retryChatNow() {
+        val session = activeChat ?: return
+        if (session.state.value.authLost) return
+        session.backoff.reset()
+        updateChat(session) { it.copy(reconnectAttempt = 0) }
+        session.wake.trySend(Unit)
+    }
+
+    /**
+     * Leaves the chat surface. The session (messages, draft, backoff) stays in
+     * [chatSessions] so returning to this desktop restores it: navigating away
+     * never loses a draft.
+     */
     fun closeChat() {
-        chatStreamJob?.cancel()
-        chatStreamJob = null
-        chatConnectionJob?.cancel()
-        chatConnectionJob = null
-        _chatOpen.value = false
-        _chatMessages.value = emptyList()
-        _chatConnectionState.value = CoordinatorConnectionState.DISCONNECTED
-        _chatInput.value = ""
-        _chatAwaitingReply.value = false
+        val session = activeChat ?: return
+        session.stopStreams()
+        setActiveChat(null)
+    }
+
+    /**
+     * "Re-pair" from the monitor/chat auth-lost state: leave those surfaces
+     * and run the existing code handshake against the stored endpoint, so the
+     * pairing dialog is reachable again (same path as the row's Re-pair).
+     */
+    fun repairMonitoredPairing() {
+        activeChat?.let { session ->
+            val instance = session.instance
+            closeChat()
+            repairPairing(instance)
+            return
+        }
+        val session = companionSessions.visibleSession() ?: return
+        val instance = session.instance
+        closeMonitorSession(instance.instanceId)
+        repairPairing(instance)
     }
 
     /**
@@ -685,32 +1450,34 @@ class ChidoriViewModel(
      * banner tells the user why (never silently drop a message, PRD §6.4).
      */
     fun sendChatMessage() {
-        val instance = _monitoredInstance.value ?: return
-        val text = _chatInput.value.trim()
+        val session = activeChat ?: return
+        val text = session.state.value.input.trim()
         if (text.isEmpty()) return
         viewModelScope.launch {
-            runCatching { coordinatorRepository.sendRemoteChatMessage(instance.instanceId, text) }
-                .onSuccess {
-                    _chatInput.value = ""
-                    _chatAwaitingReply.value = true
+            runCatching {
+                coordinatorRepository.sendRemoteChatMessage(session.instance.instanceId, text)
+            }.onSuccess {
+                updateChat(session) { it.copy(input = "", awaitingReply = true) }
+            }.onFailure {
+                // Keep the draft; only the banner changes.
+                updateChat(session) {
+                    it.copy(
+                        connectionState = CoordinatorConnectionState.DISCONNECTED,
+                        awaitingReply = false,
+                    )
                 }
-                .onFailure {
-                    _chatConnectionState.value = CoordinatorConnectionState.DISCONNECTED
-                    _chatAwaitingReply.value = false
-                }
+            }
         }
     }
 
     private companion object {
-        const val POLL_INTERVAL_MILLIS = 3000L
-        const val POLL_FAILURES_BEFORE_DISCONNECT = 2
-        const val MAX_RUNNING_STEP_FETCHES = 3
         const val KEY_MONITORED_INSTANCE_ID = "monitored-instance-id"
 
-        // KMA-288 long-poll wait: inside the desktop's 30 s clamp with head
-        // room for the round trip, so an idle desktop answers before the
-        // client's derived read timeout (wait_ms + margin) elapses.
-        const val NEEDS_YOU_WAIT_MS = 20_000L
-        const val NEEDS_YOU_RETRY_DELAY_MS = 5_000L
+        // Companion link probing: one scheduler tick; the scheduler itself
+        // enforces per-desktop cadence, backoff and the concurrency cap.
+        const val PROBE_TICK_MILLIS = 1_000L
+
+        // Visible "Connected" beat on the staged pairing sheet before it clears.
+        const val CONNECTED_STAGE_VISIBLE_MILLIS = 1_200L
     }
 }

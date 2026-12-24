@@ -13,6 +13,12 @@ import com.xdutsuay.chidori.cloud.EncryptedCloudKeyStore
 import com.xdutsuay.chidori.computer.desktop.LocalDesktopBridge
 import com.xdutsuay.chidori.coordinator.CoordinatorRepository
 import com.xdutsuay.chidori.coordinator.notifications.NeedsYouBadgePoller
+import com.xdutsuay.chidori.coordinator.notifications.NeedsYouEventConsumer
+import com.xdutsuay.chidori.coordinator.notifications.NeedsYouNotification
+import com.xdutsuay.chidori.coordinator.notifications.NeedsYouOwnership
+import com.xdutsuay.chidori.coordinator.notifications.RunResultNotifications
+import com.xdutsuay.chidori.coordinator.ui.CompanionMonitorDriver
+import com.xdutsuay.chidori.coordinator.ui.CompanionSessions
 import com.xdutsuay.chidori.data.AppDatabase
 import com.xdutsuay.chidori.data.ChatRepository
 import com.xdutsuay.chidori.data.SystemPromptRepository
@@ -52,6 +58,30 @@ class App : Application() {
     lateinit var coordinatorRepository: CoordinatorRepository
         private set
 
+    /**
+     * Process-wide monitor sessions (M6): a configuration change or a second
+     * Chidori ViewModel (tablet detail pane) reuses the same open sessions
+     * instead of losing their status, runs and needs-you cursor. Surface
+     * leases inside decide what is allowed to poll.
+     */
+    internal lateinit var companionSessions: CompanionSessions
+        private set
+
+    /**
+     * Process-wide needs-you ownership and shared `/notifications` cursor
+     * (plan §4.2 rule 9): exactly one owner polls a desktop at a time.
+     */
+    internal lateinit var needsYouOwnership: NeedsYouOwnership
+        private set
+
+    /**
+     * Process-wide monitor + needs-you loop driver (M6 hardening), keyed by
+     * [CompanionSessions] surface leases and [isAppInForeground]. ViewModel
+     * recreation never restarts polls or loses cursors/backoff.
+     */
+    internal lateinit var companionDriver: CompanionMonitorDriver
+        private set
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var needsYouBadgePoller: NeedsYouBadgePoller? = null
 
@@ -76,13 +106,21 @@ class App : Application() {
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityStarted(activity: Activity) {
                 startedActivityCount++
-                isAppInForeground = true
+                if (!isAppInForeground) {
+                    isAppInForeground = true
+                    companionDriver.onForeground()
+                    needsYouBadgePoller?.onForegroundChanged()
+                }
             }
             override fun onActivityStopped(activity: Activity) {
                 startedActivityCount--
                 if (startedActivityCount <= 0) {
                     startedActivityCount = 0
-                    isAppInForeground = false
+                    if (isAppInForeground) {
+                        isAppInForeground = false
+                        companionDriver.onBackground()
+                        needsYouBadgePoller?.onForegroundChanged()
+                    }
                 }
             }
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
@@ -127,8 +165,30 @@ class App : Application() {
         cloudClient = CloudClient()
 
         coordinatorRepository = CoordinatorRepository(this)
+        companionSessions = CompanionSessions()
+        needsYouOwnership = NeedsYouOwnership()
+        val needsYouEvents = NeedsYouEventConsumer(
+            ownership = needsYouOwnership,
+            poster = { instanceId, displayName, runId, reason ->
+                NeedsYouNotification.post(this, instanceId, displayName, runId, reason)
+            },
+            runResultsEnabled = { RunResultNotifications.isEnabled(this) },
+            resultPoster = { instanceId, displayName, event ->
+                NeedsYouNotification.postRunResult(this, instanceId, displayName, event)
+            },
+        )
+        companionDriver = CompanionMonitorDriver(
+            coordinator = coordinatorRepository,
+            sessions = companionSessions,
+            ownership = needsYouOwnership,
+            events = needsYouEvents,
+            scope = appScope,
+            isAppInForeground = { isAppInForeground },
+        ).also { it.start() }
         needsYouBadgePoller = NeedsYouBadgePoller(
             coordinator = coordinatorRepository,
+            ownership = needsYouOwnership,
+            events = needsYouEvents,
             scope = appScope,
             isAppInForeground = { isAppInForeground },
         ).also { it.start() }

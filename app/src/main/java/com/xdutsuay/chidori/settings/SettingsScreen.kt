@@ -41,6 +41,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -53,10 +54,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.xdutsuay.chidori.R
+import com.xdutsuay.chidori.coordinator.notifications.RunResultNotifications
 import com.xdutsuay.chidori.theme.PlaygroundTheme
 import java.util.Locale
 
@@ -411,6 +414,10 @@ private fun SettingsList(
     onCrashEngineClick: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    var runResultNotifications by remember {
+        mutableStateOf(RunResultNotifications.isEnabled(context))
+    }
     // verticalScroll so the master list scrolls when the rows overflow the
     // available height — e.g. landscape phone, short tablet windows, or when
     // debug build adds the Crash row.
@@ -449,6 +456,34 @@ private fun SettingsList(
             selected = selectedDetail == SettingsDetail.Chidori,
             onClick = onChidoriClick
         )
+
+        // Opt-in completed/failed run alerts (P2-2, no extra wire calls).
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.companion_run_result_notify_title),
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                Text(
+                    text = stringResource(R.string.companion_run_result_notify_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Switch(
+                checked = runResultNotifications,
+                onCheckedChange = { enabled ->
+                    runResultNotifications = enabled
+                    RunResultNotifications.setEnabled(context, enabled)
+                },
+            )
+        }
 
         SettingsRow(
             icon = Icons.Outlined.Memory,

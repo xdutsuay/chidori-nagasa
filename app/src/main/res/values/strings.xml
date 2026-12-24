@@ -73,8 +73,8 @@
     <string name="models_subtitle">Download and manage models</string>
     <string name="privacy_policy">Privacy Policy</string>
 
-    <!-- Chidori Desktop companion (net/coordinator, v1 client-mode: pairing only). -->
-    <string name="chidori_desktop">Chidori Desktop</string>
+    <!-- CIDE = the Companion surface; CINDI stays the app name. -->
+    <string name="chidori_desktop">CIDE (Chidori Desktop)</string>
     <string name="chidori_desktop_subtitle">Pair with a chidori desktop instance</string>
     <string name="chidori_desktop_intro">Pair with a chidori desktop instance on your network to check on it and chat through its models. Everything here stays on your local network — see Privacy Policy §4b.</string>
 
@@ -144,6 +144,80 @@
     <string name="chidori_paired_section">Paired</string>
     <string name="chidori_discovered_section">Nearby on this network</string>
     <string name="chidori_discovering">Looking for chidori instances on this network…</string>
+    <string name="chidori_discovery_starting">Starting discovery…</string>
+    <string name="chidori_discovery_failed">Couldn\'t start network discovery. Enter your desktop\'s address below.</string>
+    <string name="chidori_found_nearby">%1$d found nearby</string>
+    <string name="chidori_link_discovering">Discovering desktops…</string>
+    <string name="chidori_link_disconnected">Not connected</string>
+    <string name="chidori_link_pairing">Pairing…</string>
+    <string name="chidori_link_connected">Connected</string>
+    <string name="chidori_link_reconnecting">Reconnecting…</string>
+    <string name="chidori_link_error">Connection problem</string>
+    <string name="chidori_link_auth_lost">Pairing expired or revoked</string>
+    <string name="chidori_link_update_required">Update required</string>
+    <string name="chidori_link_repair_needed">Re-pair needed</string>
+    <string name="chidori_link_not_checked">Not checked yet</string>
+    <string name="chidori_link_connected_version">Connected · v%1$s</string>
+    <string name="chidori_link_reconnecting_attempt">Reconnecting (%1$d)…</string>
+    <string name="chidori_link_chip_description">%1$s: %2$s</string>
+    <string name="chidori_link_not_checked_description">%1$s: link hasn\'t been checked in this session yet</string>
+    <string name="chidori_link_detail_description">%1$s. %2$s</string>
+    <string name="chidori_active_desktop_selected">%1$s is the active desktop</string>
+    <!-- Hub metadata (M3): relative ages come from the buckets in CompanionHubState.kt. -->
+    <string name="chidori_age_just_now">just now</string>
+    <plurals name="chidori_age_minutes">
+        <item quantity="one">%1$d min ago</item>
+        <item quantity="other">%1$d min ago</item>
+    </plurals>
+    <plurals name="chidori_age_hours">
+        <item quantity="one">%1$d h ago</item>
+        <item quantity="other">%1$d h ago</item>
+    </plurals>
+    <plurals name="chidori_age_days">
+        <item quantity="one">%1$d d ago</item>
+        <item quantity="other">%1$d d ago</item>
+    </plurals>
+    <string name="chidori_meta_protocol">Protocol %1$s</string>
+    <string name="chidori_meta_seen">Seen %1$s</string>
+    <string name="chidori_meta_connected">Connected %1$s</string>
+    <string name="chidori_no_desktops_paired_title">No desktops paired yet</string>
+    <string name="chidori_no_desktops_paired">Pair a desktop from Nearby, or enter its LAN address below.</string>
+    <string name="chidori_discovery_failed_title">Discovery unavailable</string>
+    <string name="chidori_discovery_hint">Nothing found yet — you can always enter your desktop\'s address manually below.</string>
+    <plurals name="chidori_desktops_count">
+        <item quantity="one">%1$d desktop</item>
+        <item quantity="other">%1$d desktops</item>
+    </plurals>
+    <plurals name="chidori_desktops_online">
+        <item quantity="one">%1$d of %2$d desktop online</item>
+        <item quantity="other">%1$d of %2$d desktops online</item>
+    </plurals>
+    <plurals name="chidori_desktops_need_repair">
+        <item quantity="one">%1$d needs re-pair</item>
+        <item quantity="other">%1$d need re-pair</item>
+    </plurals>
+    <string name="chidori_desktops_update_required">%1$d update required</string>
+    <string name="chidori_desktops_reconnecting">%1$d reconnecting</string>
+    <plurals name="chidori_desktops_problem">
+        <item quantity="one">%1$d connection problem</item>
+        <item quantity="other">%1$d connection problems</item>
+    </plurals>
+    <plurals name="chidori_desktops_unchecked">
+        <item quantity="one">%1$d not checked yet</item>
+        <item quantity="other">%1$d not checked yet</item>
+    </plurals>
+    <string name="chidori_select_active_desktop">Make %1$s the active desktop</string>
+    <string name="chidori_detail_protocol_compatible">Protocol %1$s · compatible</string>
+    <string name="chidori_detail_protocol_current">Protocol %1$s · this app\'s version</string>
+    <string name="chidori_detail_protocol_last">Last reported protocol %1$s</string>
+    <string name="chidori_detail_protocol_unknown">Protocol version not checked yet</string>
+    <string name="chidori_use_for_chat">Use for chat</string>
+    <string name="chidori_using_for_chat">Using for chat</string>
+    <string name="chidori_monitor_action">Monitor</string>
+    <string name="chidori_active">Active</string>
+    <string name="chidori_reconnect">Reconnect</string>
+    <string name="chidori_retry_now">Retry now</string>
+    <string name="chidori_repair">Re-pair</string>
     <string name="chidori_manual_section">Manual connection</string>
     <string name="chidori_manual_hint">If discovery doesn\'t find your desktop, enter its LAN IP and companion port (default 8027 — not the IDE port 8080).</string>
     <string name="chidori_manual_host">Host or IP</string>
@@ -151,6 +225,9 @@
     <string name="chidori_pair">Pair</string>
     <string name="chidori_pairing_in_progress">Pairing…</string>
     <string name="chidori_unpair">Unpair</string>
+    <string name="chidori_unpair_confirm_title">Disconnect from this desktop?</string>
+    <string name="chidori_unpair_confirm_body">Unpair from %1$s? You\'ll need its pairing code to connect again.</string>
+    <string name="chidori_unpair_confirm_body_generic">Unpair from this desktop? You\'ll need its pairing code to connect again.</string>
     <string name="chidori_status_paired">Paired</string>
     <string name="chidori_status_not_paired">Not paired</string>
     <string name="chidori_status_requires_repair">Desktop restarted — re-pair needed</string>
@@ -159,6 +236,28 @@
     <string name="chidori_enter_code_body">Enter the code shown on your chidori desktop app to finish pairing.</string>
     <string name="chidori_pairing_code">Pairing code</string>
     <string name="chidori_confirm">Confirm</string>
+    <!-- Staged pairing sheet (S2) -->
+    <string name="chidori_pairing_stage_contacting">Contacting desktop</string>
+    <string name="chidori_pairing_stage_enter_code">Enter code</string>
+    <string name="chidori_pairing_stage_verifying">Verifying code</string>
+    <string name="chidori_pairing_stage_connected">Connected</string>
+    <string name="chidori_pairing_step_of">Step %1$d of %2$d: %3$s</string>
+    <string name="chidori_pairing_sheet_title">Pair with %1$s</string>
+    <string name="chidori_pairing_sheet_address">%1$s · %2$s</string>
+    <string name="chidori_pairing_stage_contacting_body">Asking %1$s to show a pairing code on its desktop app…</string>
+    <string name="chidori_pairing_code_body">Enter the 6-digit code shown on %1$s to finish pairing.</string>
+    <string name="chidori_pairing_hint">Desktop hint: %1$s</string>
+    <string name="chidori_pairing_code_field_description">6-digit pairing code shown on %1$s</string>
+    <string name="chidori_pairing_code_error_description">Pairing code error: %1$s</string>
+    <string name="chidori_pairing_stage_verifying_body">Checking the code with %1$s…</string>
+    <string name="chidori_pairing_stage_connected_body">%1$s is paired and connected.</string>
+    <string name="chidori_pairing_stage_connected_version">%1$s is paired · protocol %2$s</string>
+    <string name="chidori_pairing_success_banner">Paired with %1$s.</string>
+    <string name="chidori_pairing_success_banner_generic">Desktop paired.</string>
+    <string name="chidori_pairing_resume_title">Pairing with %1$s wasn\'t finished.</string>
+    <string name="chidori_pairing_resume_body">Resume pairing to get a new code, or cancel this unfinished pairing.</string>
+    <string name="chidori_pairing_resume_action">Resume pairing</string>
+    <string name="chidori_pairing_cancel_action">Cancel pairing</string>
     <!-- Coordinator monitor (PRD.md §6.3) -->
     <string name="chidori_runs_section">Recent runs</string>
     <string name="chidori_no_runs">No runs yet.</string>
@@ -169,7 +268,12 @@
     <string name="chidori_status_error">Error</string>
     <string name="chidori_status_disconnected">Disconnected — can\'t reach the desktop</string>
     <string name="chidori_monitor_disconnected_banner">Can\'t reach %1$s — runs may be stale until reconnected</string>
+    <string name="chidori_monitor_stale">Showing last known data</string>
+    <string name="chidori_monitor_auth_lost_banner">Pairing expired or was revoked for %1$s</string>
+    <string name="chidori_monitor_auth_lost_detail">The desktop no longer accepts this phone\'s token. Re-pair to reconnect.</string>
     <string name="chidori_monitor_updated">Updated %1$s</string>
+    <string name="chidori_monitor_close_session">Close %1$s monitor</string>
+    <string name="chidori_monitor_open_session">Open desktop</string>
     <string name="chidori_mode_ask">Ask</string>
     <string name="chidori_mode_agent">Agent</string>
     <string name="chidori_mode_plan">Plan</string>
@@ -192,6 +296,44 @@
     <string name="chidori_run_stop">Stop</string>
     <string name="chidori_run_inject_hint">Add a follow-up prompt to this session…</string>
     <string name="chidori_run_inject_send">Send to session</string>
+    <!-- Gate context, confirmation and local copy (P0-3 + P2-3) -->
+    <string name="chidori_run_gate_reason">Reason</string>
+    <string name="chidori_run_gate_step">Step</string>
+    <string name="chidori_run_gate_workflow_id">Workflow run</string>
+    <string name="chidori_run_gate_run_id">Run ID</string>
+    <string name="chidori_run_gate_branch">Branch</string>
+    <string name="chidori_run_gate_pr">PR</string>
+    <string name="chidori_run_gate_pr_url">PR URL</string>
+    <string name="chidori_run_gate_checks">Checks</string>
+    <string name="chidori_run_gate_checks_url">Checks URL</string>
+    <string name="chidori_run_gate_context_title">What you are deciding on</string>
+    <string name="chidori_run_gate_context_line">%1$s: %2$s</string>
+    <string name="chidori_run_log_tail">Log tail</string>
+    <string name="chidori_run_edits_unavailable">Proposed edit details aren\'t available yet, so no diff can be shown here.</string>
+    <string name="chidori_run_confirm_approve_title">Approve this workflow gate?</string>
+    <string name="chidori_run_confirm_reject_title">Reject this workflow gate?</string>
+    <string name="chidori_run_confirm_accept_edits_title">Accept proposed edits?</string>
+    <string name="chidori_run_confirm_reject_edits_title">Reject proposed edits?</string>
+    <string name="chidori_run_confirm_approve_body">This sends approval to %1$s and lets the paused run continue.</string>
+    <string name="chidori_run_confirm_reject_body">This sends a rejection to %1$s; the paused run will not resume.</string>
+    <string name="chidori_run_confirm_accept_edits_body">This acknowledges the proposed edits on %1$s and reports which paths applied.</string>
+    <string name="chidori_run_confirm_reject_edits_body">This tells %1$s to drop the proposed edits without applying them.</string>
+    <string name="chidori_run_edits_result_empty">Edits acknowledged — no edit details were available to apply.</string>
+    <string name="chidori_run_edits_failed_paths">Failed: %1$s</string>
+    <plurals name="chidori_run_edits_applied">
+        <item quantity="one">Applied %d</item>
+        <item quantity="other">Applied %d</item>
+    </plurals>
+    <plurals name="chidori_run_edits_failed">
+        <item quantity="one">%d failed</item>
+        <item quantity="other">%d failed</item>
+    </plurals>
+    <string name="chidori_run_copy">Copy run details</string>
+    <string name="chidori_copy_branch">Copy branch</string>
+    <string name="chidori_copy_pr_url">Copy PR URL</string>
+    <string name="chidori_copy_run_id">Copy run ID</string>
+    <string name="chidori_copy_workflow_run_id">Copy workflow run ID</string>
+    <string name="chidori_run_copied">Copied %1$s to clipboard</string>
     <!-- Remote chat (PRD.md §6.4) -->
     <string name="chidori_chat_open">Chat through this desktop</string>
     <string name="chidori_chat_action">Chat</string>
@@ -206,18 +348,24 @@
     <string name="node_notification_text">Offering on-device model as inference node</string>
     <string name="needs_you_notification_channel_name">Runs needing you</string>
     <string name="needs_you_notification_channel_description">Alerts when a desktop run is blocked waiting on you.</string>
-    <string name="needs_you_notification_title" translatable="false">chidori-nagasa</string>
+    <string name="needs_you_notification_title">Needs you · %1$s</string>
     <string name="needs_you_notification_text">Run %1$s needs you: %2$s</string>
     <string name="needs_you_notification_default_text">run is blocked waiting on you</string>
     <string name="needs_you_inbox_empty">No desktop runs need you right now. Pair with Chidori Desktop and keep the phone on the same network to see blocked agent runs here.</string>
     <string name="needs_you_inbox_run_id">Run %1$s</string>
+    <plurals name="needs_you_inbox_desktop_runs">
+        <item quantity="one">%1$d run needs you</item>
+        <item quantity="other">%1$d runs need you</item>
+    </plurals>
+    <string name="needs_you_inbox_unreachable">Unreachable · last known runs</string>
+    <string name="needs_you_inbox_desktop_unpaired">That desktop is no longer paired.</string>
     <string name="hub_filter_all">All</string>
     <string name="hub_filter_on_device">On-device</string>
     <string name="hub_filter_desktop">Desktop</string>
     <string name="hub_filter_cloud">Cloud</string>
     <string name="hub_sessions_empty">No conversations in this filter.</string>
     <string name="hub_desktop_empty">Desktop chats run through a paired Chidori instance.</string>
-    <string name="hub_open_chidori_desktop">Open Chidori Desktop</string>
+    <string name="hub_open_chidori_desktop">Open CIDE (Chidori Desktop)</string>
     <string name="hub_search_chats">Search chats</string>
     <string name="hub_ask_desktop">Ask desktop</string>
     <string name="needs_you_home_banner">%1$s desktop run(s) need you — tap to review</string>
@@ -320,6 +468,11 @@
     <string name="chidori_chat_via_desktop">Chatting via %1$s — messages leave your device for this paired desktop</string>
     <string name="chidori_chat_connecting">Connecting to the desktop…</string>
     <string name="chidori_chat_disconnected">Disconnected from %1$s — messages aren\'t being sent</string>
+    <string name="chidori_chat_reconnecting">Reconnecting… (attempt %1$d)</string>
+    <string name="chidori_chat_auth_lost">Pairing expired or revoked — re-pair to chat through %1$s</string>
+    <string name="chidori_chat_update_required">Update required: this app doesn\'t support the desktop\'s protocol version.</string>
+    <string name="chidori_chat_copy_message">Copy message</string>
+    <string name="chidori_chat_copied">Copied to clipboard</string>
     <string name="privacy_policy_effective_date">Effective Date: June 2, 2026</string>
     <string name="privacy_policy_intro">Welcome to chidori-nagasa! We are committed to maintaining the trust and confidence of everyone who uses this app. This Privacy Policy explains what the app does and does not collect, how your conversations stay on your device, and the few cases — such as the optional web tools or a connected chidori desktop instance — where information leaves your device, so you always know what to expect.</string>
     <string name="privacy_policy_s1_title">1. No Personal Information Collection</string>

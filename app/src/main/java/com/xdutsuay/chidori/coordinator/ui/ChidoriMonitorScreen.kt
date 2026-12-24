@@ -2,12 +2,16 @@ package com.xdutsuay.chidori.coordinator.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,10 +20,21 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -28,22 +43,41 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.xdutsuay.chidori.R
 import com.xdutsuay.chidori.coordinator.model.AgentMode
 import com.xdutsuay.chidori.coordinator.model.AgentRunDetail
 import com.xdutsuay.chidori.coordinator.model.AgentRunState
 import com.xdutsuay.chidori.coordinator.model.AgentRunSummary
 import com.xdutsuay.chidori.coordinator.model.CoordinatorStatus
+import com.xdutsuay.chidori.coordinator.model.PairedInstance
 import com.xdutsuay.chidori.coordinator.model.RunPR
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.delay
+
+/** How long an in-app "Copied …" confirmation stays visible. */
+private const val COPY_CONFIRMATION_MILLIS = 2_000L
 
 /**
  * Coordinator status + run list for one paired instance (PRD.md §6.3).
@@ -67,17 +101,31 @@ import java.util.Date
 @Composable
 fun ChidoriMonitorContent(
     displayName: String,
+    address: String? = null,
     status: CoordinatorStatus?,
     statusMessage: String? = null,
     runs: List<AgentRunSummary>,
     runningSteps: Map<String, String>,
     lastUpdatedEpochMillis: Long?,
+    /** The shown runs/status predate the current reconnect; keep them but label them. */
+    stale: Boolean = false,
+    /** 401/403: retrying is pointless, the only action is Re-pair. */
+    authLost: Boolean = false,
     selectedRunDetail: AgentRunDetail?,
     runInjectInput: String = "",
     runControlInProgress: Boolean = false,
+    /** Result of the last accept-edits call, surfaced until dismissed (P0-3). */
+    runEditsResult: EditsResultSummary? = null,
     nodeOffering: Boolean,
     nodeOfferSupported: Boolean,
     showBackHeader: Boolean,
+    /** Open monitor sessions; more than one means the chip row is shown (M6). */
+    sessionTabs: List<MonitorSessionTab> = emptyList(),
+    /** Paired desktops that can still be opened (empty at the 3-session cap). */
+    openableDesktops: List<PairedInstance> = emptyList(),
+    onSelectSession: (String) -> Unit = {},
+    onCloseSession: (String) -> Unit = {},
+    onOpenSession: (PairedInstance) -> Unit = {},
     onRunClick: (AgentRunSummary) -> Unit,
     onDismissRunDetail: () -> Unit,
     onRunInjectInputChanged: (String) -> Unit = {},
@@ -87,12 +135,45 @@ fun ChidoriMonitorContent(
     onRejectRunGate: () -> Unit = {},
     onAcceptRunEdits: () -> Unit = {},
     onRejectRunEdits: () -> Unit = {},
+    onDismissRunEditsResult: () -> Unit = {},
     onOpenChatClick: () -> Unit,
     onNodeOfferingChange: (Boolean) -> Unit,
     onClose: () -> Unit,
+    onReconnect: () -> Unit = {},
+    onRetryNow: () -> Unit = {},
+    onRepair: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val clipboard = LocalClipboardManager.current
+    var copiedLabelRes by remember { mutableStateOf<Int?>(null) }
+    fun copyPayload(payload: RunCopyPayload) {
+        clipboard.setText(AnnotatedString(payload.value))
+        copiedLabelRes = payload.field.labelRes
+    }
+    LaunchedEffect(copiedLabelRes) {
+        if (copiedLabelRes != null) {
+            delay(COPY_CONFIRMATION_MILLIS)
+            copiedLabelRes = null
+        }
+    }
+    // Gate decisions are one step behind an explicit confirmation so a tap on
+    // a run card never approves/rejects blindly (P0-3). Reset when the detail
+    // changes to a different run.
+    var pendingGateAction by remember(selectedRunDetail?.summary?.runId) {
+        mutableStateOf<GateAction?>(null)
+    }
+
     Column(modifier = modifier.padding(16.dp)) {
+        if (sessionTabs.isNotEmpty()) {
+            MonitorSessionRow(
+                tabs = sessionTabs,
+                openable = openableDesktops,
+                onSelect = onSelectSession,
+                onClose = onCloseSession,
+                onOpen = onOpenSession,
+            )
+            Spacer(Modifier.height(8.dp))
+        }
         if (showBackHeader) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose) {
@@ -113,17 +194,24 @@ fun ChidoriMonitorContent(
             }
             Spacer(Modifier.height(12.dp))
         }
-        if (status == CoordinatorStatus.DISCONNECTED) {
+        if (authLost) {
+            MonitorAuthLostBanner(displayName = displayName, onRepair = onRepair)
+            Spacer(Modifier.height(8.dp))
+        } else if (status == CoordinatorStatus.DISCONNECTED) {
             MonitorDisconnectBanner(
                 displayName = displayName,
                 detailMessage = statusMessage,
+                onReconnect = onReconnect,
             )
             Spacer(Modifier.height(8.dp))
         }
         StatusCard(
+            address = address,
             status = status,
             statusMessage = statusMessage,
             lastUpdatedEpochMillis = lastUpdatedEpochMillis,
+            stale = stale,
+            onRetryNow = onRetryNow,
         )
         Spacer(Modifier.height(8.dp))
         // CP5: always show Local vs Node so the paired surface never looks ambiguous.
@@ -164,6 +252,27 @@ fun ChidoriMonitorContent(
             }
             Spacer(Modifier.height(16.dp))
         }
+        runEditsResult?.let { result ->
+            RunEditsResultBanner(result = result, onDismiss = onDismissRunEditsResult)
+            Spacer(Modifier.height(8.dp))
+        }
+        copiedLabelRes?.let { labelRes ->
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = stringResource(R.string.chidori_run_copied, stringResource(labelRes)),
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+        }
         Text(
             text = stringResource(R.string.chidori_runs_section),
             style = MaterialTheme.typography.titleMedium,
@@ -182,6 +291,7 @@ fun ChidoriMonitorContent(
                         run = run,
                         currentStep = runningSteps[run.runId] ?: run.currentStep,
                         onClick = { onRunClick(run) },
+                        onCopyPayload = ::copyPayload,
                     )
                     Spacer(Modifier.height(8.dp))
                 }
@@ -197,22 +307,129 @@ fun ChidoriMonitorContent(
             onInjectInputChanged = onRunInjectInputChanged,
             onStop = onStopRun,
             onInject = onInjectRunMessage,
-            onApproveGate = onApproveRunGate,
-            onRejectGate = onRejectRunGate,
-            onAcceptEdits = onAcceptRunEdits,
-            onRejectEdits = onRejectRunEdits,
+            onGateAction = { pendingGateAction = it },
+            onCopyPayload = ::copyPayload,
             onDismiss = onDismissRunDetail,
         )
+    }
+    pendingGateAction?.let { action ->
+        selectedRunDetail?.let { detail ->
+            GateActionConfirmDialog(
+                action = action,
+                displayName = displayName,
+                detail = detail,
+                controlInProgress = runControlInProgress,
+                onConfirm = {
+                    pendingGateAction = null
+                    // Dispatch before dismissing: dismissRunDetail clears
+                    // session.detailRunId, which the ViewModel needs to route
+                    // the approved/rejected action.
+                    when (action) {
+                        GateAction.APPROVE_GATE -> onApproveRunGate()
+                        GateAction.REJECT_GATE -> onRejectRunGate()
+                        GateAction.ACCEPT_EDITS -> onAcceptRunEdits()
+                        GateAction.REJECT_EDITS -> onRejectRunEdits()
+                    }
+                    onDismissRunDetail()
+                },
+                onDismiss = { pendingGateAction = null },
+            )
+        }
+    }
+}
+
+@Composable
+private fun MonitorSessionRow(
+    tabs: List<MonitorSessionTab>,
+    openable: List<PairedInstance>,
+    onSelect: (String) -> Unit,
+    onClose: (String) -> Unit,
+    onOpen: (PairedInstance) -> Unit,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+    ) {
+        tabs.forEach { tab ->
+            FilterChip(
+                selected = tab.isVisible,
+                onClick = { onSelect(tab.instanceId) },
+                modifier = Modifier.heightIn(min = 48.dp),
+                label = {
+                    Text(
+                        text = tab.displayName,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                trailingIcon = {
+                    IconButton(
+                        onClick = { onClose(tab.instanceId) },
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = stringResource(
+                                R.string.chidori_monitor_close_session,
+                                tab.displayName,
+                            ),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                },
+            )
+        }
+        if (openable.isNotEmpty()) {
+            Box {
+                AssistChip(
+                    onClick = { menuOpen = true },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    label = { Text(stringResource(R.string.chidori_monitor_open_session)) },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    },
+                )
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    openable.forEach { desktop ->
+                        DropdownMenuItem(
+                            text = { Text(desktop.displayName) },
+                            onClick = {
+                                menuOpen = false
+                                onOpen(desktop)
+                            },
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
 @Composable
 private fun StatusCard(
+    address: String?,
     status: CoordinatorStatus?,
     statusMessage: String?,
     lastUpdatedEpochMillis: Long?,
+    stale: Boolean,
+    onRetryNow: () -> Unit,
 ) {
     val timeFormat = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
+    val statusLabel = when (status) {
+        null -> stringResource(R.string.chidori_status_loading)
+        CoordinatorStatus.IDLE -> stringResource(R.string.chidori_status_idle)
+        CoordinatorStatus.RUNNING -> stringResource(R.string.chidori_status_running)
+        CoordinatorStatus.ERROR -> stringResource(R.string.chidori_status_error)
+        CoordinatorStatus.DISCONNECTED -> stringResource(R.string.chidori_status_disconnected)
+    }
     Card(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -221,29 +438,36 @@ private fun StatusCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (status == null) {
-                CircularProgressIndicator(modifier = Modifier.height(16.dp).width(16.dp))
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .height(16.dp)
+                        .width(16.dp)
+                        .semantics { contentDescription = statusLabel },
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.primary,
+                )
             } else {
                 val color = when (status) {
-                    CoordinatorStatus.IDLE -> MaterialTheme.colorScheme.outline
+                    CoordinatorStatus.IDLE -> MaterialTheme.colorScheme.onSurfaceVariant
                     CoordinatorStatus.RUNNING -> MaterialTheme.colorScheme.primary
                     CoordinatorStatus.ERROR -> MaterialTheme.colorScheme.error
                     CoordinatorStatus.DISCONNECTED -> MaterialTheme.colorScheme.error
                 }
-                DotIndicator(color)
+                DotIndicator(color = color, contentDescription = statusLabel)
             }
             Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = when (status) {
-                        null -> stringResource(R.string.chidori_status_loading)
-                        CoordinatorStatus.IDLE -> stringResource(R.string.chidori_status_idle)
-                        CoordinatorStatus.RUNNING -> stringResource(R.string.chidori_status_running)
-                        CoordinatorStatus.ERROR -> stringResource(R.string.chidori_status_error)
-                        CoordinatorStatus.DISCONNECTED ->
-                            stringResource(R.string.chidori_status_disconnected)
-                    },
-                    style = MaterialTheme.typography.bodyLarge,
+                    text = statusLabel,
+                    style = MaterialTheme.typography.titleSmall,
                 )
+                if (!address.isNullOrBlank()) {
+                    Text(
+                        text = address,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (!statusMessage.isNullOrBlank() && status != CoordinatorStatus.DISCONNECTED) {
                     Text(
                         text = statusMessage,
@@ -252,7 +476,9 @@ private fun StatusCard(
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }
-                if (lastUpdatedEpochMillis != null && status != CoordinatorStatus.DISCONNECTED) {
+                if (lastUpdatedEpochMillis != null &&
+                    (status != CoordinatorStatus.DISCONNECTED || stale)
+                ) {
                     Text(
                         text = stringResource(
                             R.string.chidori_monitor_updated,
@@ -262,47 +488,146 @@ private fun StatusCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                if (stale) {
+                    // Keep the last known board on screen but never let it look
+                    // live: an explicit stale label next to a Retry now action.
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = stringResource(R.string.chidori_monitor_stale),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = onRetryNow,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(stringResource(R.string.chidori_retry_now))
+                        }
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun DotIndicator(color: Color) {
-    Spacer(
+private fun MonitorAuthLostBanner(displayName: String, onRepair: () -> Unit) {
+    val title = stringResource(R.string.chidori_monitor_auth_lost_banner, displayName)
+    val detail = stringResource(R.string.chidori_monitor_auth_lost_detail)
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.Lock, contentDescription = null)
+            Spacer(Modifier.width(12.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clearAndSetSemantics {
+                        contentDescription = "$title. $detail"
+                        liveRegion = LiveRegionMode.Polite
+                    },
+            ) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 4.dp),
+                )
+            }
+            TextButton(
+                onClick = onRepair,
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                ),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(stringResource(R.string.chidori_repair))
+            }
+        }
+    }
+}
+
+@Composable
+private fun DotIndicator(color: Color, contentDescription: String) {
+    Box(
         modifier = Modifier
             .height(12.dp)
             .width(12.dp)
             .clip(CircleShape)
-            .background(color),
+            .background(color)
+            .semantics { this.contentDescription = contentDescription },
     )
 }
 
 @Composable
-private fun MonitorDisconnectBanner(displayName: String, detailMessage: String?) {
+private fun MonitorDisconnectBanner(displayName: String, detailMessage: String?, onReconnect: () -> Unit) {
+    val title = stringResource(R.string.chidori_monitor_disconnected_banner, displayName)
+    val summary = if (detailMessage.isNullOrBlank()) {
+        title
+    } else {
+        stringResource(R.string.chidori_link_detail_description, title, detailMessage)
+    }
     Surface(
         color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        shape = MaterialTheme.shapes.medium,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-            Text(
-                text = stringResource(R.string.chidori_monitor_disconnected_banner, displayName),
-                style = MaterialTheme.typography.labelMedium,
-            )
-            if (!detailMessage.isNullOrBlank()) {
-                Text(
-                    text = detailMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.WifiOff, contentDescription = null)
+            Spacer(Modifier.width(12.dp))
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clearAndSetSemantics {
+                        contentDescription = summary
+                        liveRegion = LiveRegionMode.Polite
+                    },
+            ) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                if (!detailMessage.isNullOrBlank()) {
+                    Text(
+                        text = detailMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            }
+            TextButton(
+                onClick = onReconnect,
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                ),
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(stringResource(R.string.chidori_reconnect))
             }
         }
     }
 }
 
 @Composable
-private fun RunRow(run: AgentRunSummary, currentStep: String?, onClick: () -> Unit) {
+private fun RunRow(
+    run: AgentRunSummary,
+    currentStep: String?,
+    onClick: () -> Unit,
+    onCopyPayload: (RunCopyPayload) -> Unit,
+) {
     val timeFormat = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
     val isRunning = run.state == AgentRunState.RUNNING
     val needsYou = run.state == AgentRunState.NEEDS_YOU
@@ -394,20 +719,124 @@ private fun RunRow(run: AgentRunSummary, currentStep: String?, onClick: () -> Un
                     )
                 }
             }
-            TextButton(onClick = onClick) { Text(stringResource(R.string.chidori_view_run)) }
+            RunCopyMenu(summary = run, onCopy = onCopyPayload)
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/** Overflow menu for copying identifiers that are actually present on the wire. */
+@Composable
+private fun RunCopyMenu(
+    summary: AgentRunSummary,
+    onCopy: (RunCopyPayload) -> Unit,
+) {
+    val payloads = runCopyPayloads(summary)
+    if (payloads.isEmpty()) return
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(
+            onClick = { expanded = true },
+            modifier = Modifier.size(48.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.MoreVert,
+                contentDescription = stringResource(R.string.chidori_run_copy),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            payloads.forEach { payload ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(payload.field.labelRes)) },
+                    onClick = {
+                        expanded = false
+                        onCopy(payload)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RunEditsResultBanner(
+    result: EditsResultSummary,
+    onDismiss: () -> Unit,
+) {
+    val parts = buildList {
+        if (result.appliedCount > 0) {
+            add(pluralStringResource(R.plurals.chidori_run_edits_applied, result.appliedCount, result.appliedCount))
+        }
+        if (result.failedCount > 0) {
+            add(pluralStringResource(R.plurals.chidori_run_edits_failed, result.failedCount, result.failedCount))
+        }
+    }
+    val headline = if (parts.isEmpty()) {
+        stringResource(R.string.chidori_run_edits_result_empty)
+    } else {
+        parts.joinToString(" \u00B7 ")
+    }
+    val failedDetail = result.failed.take(3).joinToString(", ").takeIf { it.isNotEmpty() }
+    val isError = result.failedCount > 0
+    Surface(
+        color = if (isError) {
+            MaterialTheme.colorScheme.errorContainer
+        } else {
+            MaterialTheme.colorScheme.tertiaryContainer
+        },
+        contentColor = if (isError) {
+            MaterialTheme.colorScheme.onErrorContainer
+        } else {
+            MaterialTheme.colorScheme.onTertiaryContainer
+        },
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
+            ) {
+                Text(headline, style = MaterialTheme.typography.titleSmall)
+                if (failedDetail != null) {
+                    Text(
+                        text = stringResource(R.string.chidori_run_edits_failed_paths, failedDetail),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = stringResource(R.string.close),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun formatRunPrLabel(pr: RunPR): String {
-    val numberPart = pr.number?.let { "#$it" }
-    val statePart = pr.state.ifBlank { "pr" }
-    val checksPart = pr.checksStatus?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
-    return if (numberPart != null) {
-        stringResource(R.string.chidori_run_pr_numbered, numberPart, statePart) + checksPart
+    val parts = runPrLabelParts(pr)
+    val checksPart = parts.checksStatus?.let { " \u00B7 $it" }.orEmpty()
+    return if (parts.number != null) {
+        stringResource(R.string.chidori_run_pr_numbered, parts.number, parts.state) + checksPart
     } else {
-        stringResource(R.string.chidori_run_pr_state, statePart) + checksPart
+        stringResource(R.string.chidori_run_pr_state, parts.state) + checksPart
     }
 }
 
@@ -419,17 +848,24 @@ private fun RunDetailDialog(
     onInjectInputChanged: (String) -> Unit,
     onStop: () -> Unit,
     onInject: () -> Unit,
-    onApproveGate: () -> Unit,
-    onRejectGate: () -> Unit,
-    onAcceptEdits: () -> Unit,
-    onRejectEdits: () -> Unit,
+    onGateAction: (GateAction) -> Unit,
+    onCopyPayload: (RunCopyPayload) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val isRunning = detail.summary.state == AgentRunState.RUNNING
     val needsYou = detail.summary.state == AgentRunState.NEEDS_YOU
+    val contextLines = remember(detail) { gateContextLines(detail) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(detail.currentStep ?: stringResource(R.string.chidori_run_detail_title)) },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = stringResource(R.string.chidori_run_detail_title),
+                    modifier = Modifier.weight(1f),
+                )
+                RunCopyMenu(summary = detail.summary, onCopy = onCopyPayload)
+            }
+        },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                 if (needsYou) {
@@ -438,37 +874,39 @@ private fun RunDetailDialog(
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.tertiary,
                     )
-                    if (!detail.summary.reason.isNullOrBlank()) {
+                    Text(
+                        text = stringResource(R.string.chidori_run_gate_context_title),
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                    contextLines.forEach { line ->
                         Text(
-                            text = detail.summary.reason,
+                            text = stringResource(
+                                R.string.chidori_run_gate_context_line,
+                                stringResource(line.label.labelRes),
+                                line.value,
+                            ),
                             style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(top = 4.dp, bottom = 8.dp),
-                        )
-                    } else {
-                        Spacer(Modifier.height(8.dp))
-                    }
-                    detail.summary.pr?.let { pr ->
-                        Text(
-                            text = formatRunPrLabel(pr),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.padding(bottom = 8.dp),
+                            modifier = Modifier.padding(top = 4.dp),
                         )
                     }
+                    Spacer(Modifier.height(12.dp))
                     Text(
                         text = stringResource(R.string.chidori_run_gate_actions),
                         style = MaterialTheme.typography.labelMedium,
                     )
                     Row(modifier = Modifier.padding(top = 4.dp)) {
                         TextButton(
-                            onClick = onApproveGate,
+                            onClick = { onGateAction(GateAction.APPROVE_GATE) },
                             enabled = !controlInProgress,
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text(stringResource(R.string.chidori_run_approve))
                         }
                         TextButton(
-                            onClick = onRejectGate,
+                            onClick = { onGateAction(GateAction.REJECT_GATE) },
                             enabled = !controlInProgress,
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text(stringResource(R.string.chidori_run_reject))
                         }
@@ -478,21 +916,34 @@ private fun RunDetailDialog(
                         style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier.padding(top = 8.dp),
                     )
+                    Text(
+                        text = stringResource(R.string.chidori_run_edits_unavailable),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
                     Row(modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)) {
                         TextButton(
-                            onClick = onAcceptEdits,
+                            onClick = { onGateAction(GateAction.ACCEPT_EDITS) },
                             enabled = !controlInProgress,
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text(stringResource(R.string.chidori_run_accept_edits))
                         }
                         TextButton(
-                            onClick = onRejectEdits,
+                            onClick = { onGateAction(GateAction.REJECT_EDITS) },
                             enabled = !controlInProgress,
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text(stringResource(R.string.chidori_run_reject_edits))
                         }
                     }
                 }
+                Text(
+                    text = stringResource(R.string.chidori_run_log_tail),
+                    style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(bottom = 4.dp),
+                )
                 if (detail.logTail.isEmpty()) {
                     Text(stringResource(R.string.chidori_no_log))
                 } else {
@@ -515,6 +966,7 @@ private fun RunDetailDialog(
             TextButton(
                 onClick = onInject,
                 enabled = !controlInProgress && injectInput.isNotBlank(),
+                modifier = Modifier.heightIn(min = 48.dp),
             ) {
                 Text(stringResource(R.string.chidori_run_inject_send))
             }
@@ -525,13 +977,87 @@ private fun RunDetailDialog(
                     TextButton(
                         onClick = onStop,
                         enabled = !controlInProgress,
+                        modifier = Modifier.heightIn(min = 48.dp),
                     ) {
                         Text(stringResource(R.string.chidori_run_stop))
                     }
                 }
-                TextButton(onClick = onDismiss) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) {
                     Text(stringResource(android.R.string.ok))
                 }
+            }
+        },
+    )
+}
+
+/** Explicit confirmation before any gate decision reaches the desktop. */
+@Composable
+private fun GateActionConfirmDialog(
+    action: GateAction,
+    displayName: String,
+    detail: AgentRunDetail,
+    controlInProgress: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val contextLines = remember(detail) { gateContextLines(detail) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            dismissOnBackPress = !controlInProgress,
+            dismissOnClickOutside = !controlInProgress,
+        ),
+        title = { Text(stringResource(action.titleRes)) },
+        text = {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                Text(
+                    text = stringResource(action.bodyRes, displayName),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = stringResource(R.string.chidori_run_gate_context_title),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                contextLines.forEach { line ->
+                    Text(
+                        text = stringResource(
+                            R.string.chidori_run_gate_context_line,
+                            stringResource(line.label.labelRes),
+                            line.value,
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+                if (action == GateAction.ACCEPT_EDITS || action == GateAction.REJECT_EDITS) {
+                    Text(
+                        text = stringResource(R.string.chidori_run_edits_unavailable),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onConfirm,
+                enabled = !controlInProgress,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(stringResource(action.confirmRes))
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text(stringResource(R.string.cancel))
             }
         },
     )
