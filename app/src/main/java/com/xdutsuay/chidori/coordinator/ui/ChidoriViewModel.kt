@@ -81,9 +81,13 @@ class ChidoriViewModel(
     private val _pairingLinkInput = MutableStateFlow("")
     val pairingLinkInput: StateFlow<String> = _pairingLinkInput.asStateFlow()
 
-    /** Inline parse / version-mismatch error beneath the paste field. */
+    /** Inline parse / version-mismatch error beneath the paste field and inside the QR scanner. */
     private val _pairingLinkError = MutableStateFlow<String?>(null)
     val pairingLinkError: StateFlow<String?> = _pairingLinkError.asStateFlow()
+
+    /** S6b: QR scanner sheet is open only after an explicit "Scan QR code" tap. */
+    private val _qrScannerVisible = MutableStateFlow(false)
+    val qrScannerVisible: StateFlow<Boolean> = _qrScannerVisible.asStateFlow()
 
     /** Link targeting an already-paired desktop; requires explicit replacement. */
     private val _pendingReplaceLink = MutableStateFlow<PairingLink?>(null)
@@ -368,6 +372,31 @@ class ChidoriViewModel(
                 }
                 submitPairingLink(link)
             }
+        }
+    }
+
+    /** Opens the scanner only on tap; clears any stale paste error first. */
+    fun openQrScanner() {
+        _pairingLinkError.value = null
+        _qrScannerVisible.value = true
+    }
+
+    fun closeQrScanner() {
+        _qrScannerVisible.value = false
+    }
+
+    /**
+     * S6b camera decode result: shares the exact paste/deep-link path
+     * ([acceptPairingLink]) — no separate confirm path. A rejected link keeps the
+     * scanner up so its inline error (e.g. expired, secret-bearing) and the
+     * "Paste link instead" fallback stay visible; valid links close the camera.
+     */
+    fun acceptScannedPairingPayload(raw: String) {
+        acceptPairingLink(raw)
+        // A valid link (including one awaiting replace confirmation) closes the
+        // camera; a parse/version rejection leaves the scanner up with its error.
+        if (_pairingLinkError.value == null) {
+            _qrScannerVisible.value = false
         }
     }
 

@@ -1,5 +1,6 @@
 package com.xdutsuay.chidori.coordinator.ui
 
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
@@ -8,6 +9,7 @@ import android.view.ViewGroup.LayoutParams
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.ComposeView
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.viewModels
@@ -88,6 +90,10 @@ class ChidoriFragment : Fragment() {
                 val nodeOfferingFor by viewModel.nodeOfferingFor.collectAsStateWithLifecycle()
                 val nodeOfferError by viewModel.nodeOfferError.collectAsStateWithLifecycle()
                 val nodeOfferSupported by viewModel.nodeOfferSupported.collectAsStateWithLifecycle()
+                val qrScannerVisible by viewModel.qrScannerVisible.collectAsStateWithLifecycle()
+                val qrCameraAvailable = remember {
+                    requireContext().packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+                }
 
                 ChidoriScreen(
                     discoveredInstances = discovered,
@@ -173,6 +179,11 @@ class ChidoriFragment : Fragment() {
                     onDismissNodeOfferError = viewModel::dismissNodeOfferError,
                     onDismissError = viewModel::dismissError,
                     onBackClick = { findNavController().popBackStack() },
+                    qrScannerVisible = qrScannerVisible,
+                    qrCameraAvailable = qrCameraAvailable,
+                    onOpenQrScanner = viewModel::openQrScanner,
+                    onCloseQrScanner = viewModel::closeQrScanner,
+                    onAcceptScannedPairingPayload = viewModel::acceptScannedPairingPayload,
                 )
             }
         }

@@ -2,6 +2,7 @@
 
 package com.xdutsuay.chidori.coordinator.ui
 
+import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.AlertDialog
@@ -33,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -51,6 +54,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -172,6 +176,12 @@ fun ChidoriScreen(
     onDismissNodeOfferError: () -> Unit = {},
     onDismissError: () -> Unit,
     onBackClick: () -> Unit,
+    // S6b QR scanner (defaults keep every existing caller/snapshot backward compatible).
+    qrScannerVisible: Boolean = false,
+    qrCameraAvailable: Boolean = true,
+    onOpenQrScanner: () -> Unit = {},
+    onCloseQrScanner: () -> Unit = {},
+    onAcceptScannedPairingPayload: (String) -> Unit = {},
 ) {
     // Back peels one layer at a time: chat -> monitor -> desktop detail -> leave the screen.
     val chatDesktop = chatUi.desktop
@@ -187,6 +197,8 @@ fun ChidoriScreen(
         enabled = pairingSheet is PairingSheetState.Active,
         onBack = onDismissPairingSheet,
     )
+    // The scanner is the topmost layer while open (registered last so it wins).
+    BackHandler(enabled = qrScannerVisible, onBack = onCloseQrScanner)
     // Monitor chips: never offer a fourth session (plan §2.5's cap).
     val openableMonitorDesktops = if (monitorSessionTabs.size >= MAX_MONITOR_SESSIONS) {
         emptyList()
@@ -329,6 +341,8 @@ fun ChidoriScreen(
                 onManualPortChanged = onManualPortChanged,
                 onPairingLinkInputChanged = onPairingLinkInputChanged,
                 onAcceptPairingLink = onAcceptPairingLink,
+                qrCameraAvailable = qrCameraAvailable,
+                onOpenQrScanner = onOpenQrScanner,
                 onBeginPairing = onBeginPairing,
                 onBeginManualPairing = onBeginManualPairing,
                 onResumePairing = onResumePairing,
@@ -359,6 +373,18 @@ fun ChidoriScreen(
         nodeOfferError = nodeOfferError,
         onDismissNodeOfferError = onDismissNodeOfferError,
     )
+    if (qrScannerVisible) {
+        PairingQrScanner(
+            onDismiss = onCloseQrScanner,
+            onPayloadDecoded = onAcceptScannedPairingPayload,
+            onPasteLinkInstead = {
+                onCloseQrScanner()
+                onPairingLinkInputChanged("")
+            },
+            linkError = pairingLinkError,
+            qrCameraAvailable = qrCameraAvailable,
+        )
+    }
 }
 
 /**
@@ -510,6 +536,11 @@ fun ChidoriDetailContent(modifier: Modifier = Modifier) {
     val nodeOfferingFor by viewModel.nodeOfferingFor.collectAsStateWithLifecycle()
     val nodeOfferSupported by viewModel.nodeOfferSupported.collectAsStateWithLifecycle()
     val nodeOfferError by viewModel.nodeOfferError.collectAsStateWithLifecycle()
+    val qrScannerVisible by viewModel.qrScannerVisible.collectAsStateWithLifecycle()
+    val detailContext = LocalContext.current
+    val qrCameraAvailable = remember(detailContext) {
+        detailContext.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+    }
 
     BackHandler(enabled = chatUi.isOpen, onBack = viewModel::closeChat)
     BackHandler(enabled = monitoredInstance != null && !chatUi.isOpen, onBack = viewModel::closeMonitor)
@@ -521,6 +552,7 @@ fun ChidoriDetailContent(modifier: Modifier = Modifier) {
         enabled = pairingSheet is PairingSheetState.Active,
         onBack = viewModel::dismissPairingSheet,
     )
+    BackHandler(enabled = qrScannerVisible, onBack = viewModel::closeQrScanner)
 
     val monitored = monitoredInstance
     val detail = desktopDetail
@@ -630,6 +662,8 @@ fun ChidoriDetailContent(modifier: Modifier = Modifier) {
             onManualPortChanged = viewModel::onManualPortChanged,
             onPairingLinkInputChanged = viewModel::onPairingLinkInputChanged,
             onAcceptPairingLink = viewModel::acceptPairingLink,
+            qrCameraAvailable = qrCameraAvailable,
+            onOpenQrScanner = viewModel::openQrScanner,
             onBeginPairing = viewModel::beginPairing,
             onBeginManualPairing = viewModel::beginManualPairing,
             onResumePairing = viewModel::resumePairing,
@@ -659,6 +693,18 @@ fun ChidoriDetailContent(modifier: Modifier = Modifier) {
         nodeOfferError = nodeOfferError,
         onDismissNodeOfferError = viewModel::dismissNodeOfferError,
     )
+    if (qrScannerVisible) {
+        PairingQrScanner(
+            onDismiss = viewModel::closeQrScanner,
+            onPayloadDecoded = viewModel::acceptScannedPairingPayload,
+            onPasteLinkInstead = {
+                viewModel.closeQrScanner()
+                viewModel.onPairingLinkInputChanged("")
+            },
+            linkError = pairingLinkError,
+            qrCameraAvailable = qrCameraAvailable,
+        )
+    }
 }
 
 @Composable
@@ -689,6 +735,8 @@ private fun ChidoriBody(
     onRepairLink: (PairedInstance) -> Unit,
     onPairedInstanceClick: (PairedInstance) -> Unit,
     modifier: Modifier = Modifier,
+    qrCameraAvailable: Boolean = true,
+    onOpenQrScanner: () -> Unit = {},
 ) {
     val summary = summarizeCompanionLink(
         pairingInProgress = pairingInProgressFor != null,
@@ -940,14 +988,38 @@ private fun ChidoriBody(
             )
         }
         Spacer(Modifier.height(8.dp))
-        Button(
-            onClick = { onAcceptPairingLink(pairingLinkInput) },
-            enabled = pairingLinkInput.isNotBlank() && pairingInProgressFor == null,
-            modifier = Modifier
-                .align(Alignment.End)
-                .heightIn(min = 48.dp),
+        // S6b: tap-time camera QR scan next to the paste action (spec §2.1/§2.5).
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(stringResource(R.string.pairing_link_paste_action))
+            if (qrCameraAvailable) {
+                OutlinedButton(
+                    onClick = onOpenQrScanner,
+                    enabled = pairingInProgressFor == null,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.QrCode2,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.pairing_qr_scan_action))
+                }
+            }
+            Button(
+                onClick = { onAcceptPairingLink(pairingLinkInput) },
+                enabled = pairingLinkInput.isNotBlank() && pairingInProgressFor == null,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp),
+            ) {
+                Text(stringResource(R.string.pairing_link_paste_action))
+            }
         }
     }
 }
