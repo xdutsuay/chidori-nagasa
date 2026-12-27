@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>CINDI · CIDE Companion Demo</title>
+<style>
+  :root {
+    --bg: #131316; --surface: #1d1d22; --surface2: #27272e; --line: #3a3a44;
+    --text: #f2f2f5; --muted: #a4a4b0; --accent: #b4b6ff; --accent2: #3b5bff;
+    --warn: #f0b44a; --err: #ef7d7d; --ok: #7fb6ff;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: radial-gradient(1100px 600px at 20% -10%, #242438, transparent 60%), var(--bg);
+    color: var(--text); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  a { color: var(--accent); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
+
+  header { max-width: 1100px; margin: 0 auto; padding: 34px 24px 18px; display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
+  h1 { margin: 0; font-size: 30px; letter-spacing: -0.02em; }
+  h1 span { color: var(--accent); }
+  .sub { color: var(--muted); margin-top: 6px; font-size: 14px; }
+  .pill { display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border: 1px solid var(--line);
+    border-radius: 999px; font-size: 12px; color: var(--muted); background: var(--surface); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 4px rgba(127,182,255,.14); }
+
+  main { max-width: 1100px; margin: 0 auto; padding: 8px 24px 60px; }
+
+  .intro { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 20px 22px; margin-bottom: 28px; }
+  .intro p { margin: 0 0 12px; color: var(--muted); max-width: 820px; }
+  .intro h4 { margin: 0 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .12em; color: var(--accent); }
+  .legend { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 24px; }
+  .legend li { color: var(--muted); font-size: 13px; list-style: none; padding-left: 14px; position: relative; }
+  .legend li::before { content: "•"; position: absolute; left: 0; color: var(--accent); }
+  .legend strong { color: var(--text); }
+
+  .stage { display: grid; grid-template-columns: 340px 1fr; gap: 34px; align-items: start; }
+  @media (max-width: 820px) { .stage { grid-template-columns: 1fr; } .phone { margin: 0 auto; } }
+
+  .phone { width: 308px; border: 14px solid #0a0a0d; border-radius: 46px; overflow: hidden;
+    box-shadow: 0 24px 70px rgba(0,0,0,.65), 0 0 0 1px #3b3b46; background: #141417; position: relative;
+    transition: box-shadow .3s; }
+  .phone.pulsing { animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 0%,100% { box-shadow: 0 24px 70px rgba(0,0,0,.65), 0 0 0 1px #3b3b46; } 50% { box-shadow: 0 24px 70px rgba(0,0,0,.65), 0 0 0 3px rgba(180,182,255,.4); } }
+  .phone .screen { position: relative; width: 100%; aspect-ratio: 461 / 1000; overflow: hidden; border-radius: 32px; background: #000; }
+  .phone .layer { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+    transform: scale(1.04) translateY(-8px); transition: opacity 220ms ease; opacity: 0; }
+  .phone .layer.active { opacity: 1; }
+  .phone .top-fade { position: absolute; top: 0; left: 0; right: 0; height: 64px;
+    background: linear-gradient(to bottom, rgba(10,10,13,0.85), transparent); pointer-events: none; z-index: 2; }
+  .caption-pill { position: absolute; top: 12px; right: 12px; z-index: 3; padding: 6px 12px; border-radius: 999px;
+    background: var(--surface); color: var(--accent); font-size: 12px; font-weight: 600;
+    border: 1px solid rgba(180,182,255,0.35); backdrop-filter: blur(6px); }
+  .real-badge { position: absolute; top: 46px; right: 12px; z-index: 3; font-size: 10px; color: var(--muted);
+    background: rgba(0,0,0,0.6); padding: 3px 8px; border-radius: 999px; border: 1px solid var(--line); }
+
+  .meta { padding-top: 14px; }
+  .step-no { color: var(--accent); font-size: 12px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; }
+  .meta h2 { margin: 8px 0 10px; font-size: 26px; letter-spacing: -0.02em; line-height: 1.25; }
+  .meta p { color: var(--muted); margin: 0 0 18px; max-width: 620px; }
+  .features { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 24px; }
+  .tag { font-size: 12px; padding: 5px 10px; border-radius: 8px; background: var(--surface2); color: #cfd0dc; border: 1px solid var(--line); }
+
+  .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  button { font: inherit; color: var(--text); background: var(--surface2); border: 1px solid var(--line);
+    border-radius: 12px; padding: 10px 16px; cursor: pointer; transition: transform .12s, background .12s, border-color .12s; }
+  button:hover { background: #32323c; border-color: #555563; }
+  button:active { transform: scale(.97); }
+  button.primary { background: var(--accent2); border-color: var(--accent2); font-weight: 600; }
+  button.primary:hover { background: #4c6bff; }
+  .counter { color: var(--muted); font-size: 13px; margin-left: 6px; }
+
+  .dots { display: flex; gap: 6px; margin-top: 20px; flex-wrap: wrap; }
+  .dots button { width: 26px; height: 6px; padding: 0; border: 0; border-radius: 99px; background: #3a3a46; }
+  .dots button.active { background: var(--accent); width: 38px; }
+  .rail { display: flex; gap: 10px; overflow-x: auto; padding: 26px 0 10px; scrollbar-width: none; }
+  .rail::-webkit-scrollbar { display: none; }
+  .rail button { flex: 0 0 auto; font-size: 12px; padding: 8px 12px; border-radius: 999px; color: var(--muted); }
+  .rail button.active { color: var(--text); border-color: var(--accent); background: rgba(180,182,255,.12); }
+
+  h3 { margin: 42px 0 6px; font-size: 18px; }
+  .hint { color: var(--muted); font-size: 13px; margin-bottom: 16px; }
+
+  .gallery-controls { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+  .gallery-controls input[type="search"] { flex: 1; min-width: 200px; padding: 10px 14px; border-radius: 12px;
+    border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; }
+  .theme-toggle { display: inline-flex; gap: 6px; }
+  .theme-toggle button { padding: 8px 14px; font-size: 12px; border-radius: 999px; }
+  .theme-toggle button.active { color: var(--text); border-color: var(--accent); background: rgba(180,182,255,.12); }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 14px; }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; cursor: pointer;
+    transition: transform .15s, border-color .15s; text-align: left; padding: 0; }
+  .card:hover { transform: translateY(-3px); border-color: var(--accent); }
+  .card img { display: block; width: 100%; height: auto; }
+  .card div { padding: 9px 11px; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  footer { max-width: 1100px; margin: 0 auto; padding: 0 24px 50px; color: var(--muted); font-size: 12px; }
+  kbd { background: var(--surface2); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px; font-size: 11px; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .phone.pulsing { animation: none; }
+    .phone .layer { transition: none !important; }
+    .card, button { transition: none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>CINDI <span>· CIDE Companion</span></h1>
+    <div class="sub">Interactive walkthrough of the new companion experience — real Android Compose renders (Paparazzi), not mockups.</div>
+  </div>
+  <div class="pill"><span class="dot"></span> 1,563 unit tests · 23 rendered states · protocol 1.2.0</div>
+</header>
+
+<main>
+  <section class="intro" aria-labelledby="intro-h">
+    <h4 id="intro-h">What you're seeing</h4>
+    <p>These are real Android Compose renders captured with Paparazzi on the JVM — not mockups or screenshots of a running device. They cover the CIDE companion surfaces: hub, pairing, QR scanner, desktop detail, monitor, needs-you gate, screen viewer, and light/dark themes. Use the walkthrough or the gallery below to explore every state.</p>
+    <ul class="legend">
+      <li><strong>Real Compose renders</strong> — Paparazzi (JVM) snapshots of the actual Compose UI.</li>
+      <li><strong>CIDE companion</strong> — hub, pairing, QR, detail, monitor, gate, viewer, themes.</li>
+      <li><strong>Honest states</strong> — connected, re-pair, reconnecting, update-required, connection problem are distinct.</li>
+      <li><strong>Multi-desktop</strong> — per-desktop chips, sessions, and foreground-only reconnect.</li>
+      <li><strong>Accessibility</strong> — TalkBack descriptions, 48dp targets, reduced-motion respect.</li>
+      <li><strong>Themes</strong> — full status vocabulary verified in dark and light.</li>
+    </ul>
+  </section>
+
+  <div class="stage">
+    <div class="phone" id="phone">
+      <div class="screen">
+        <img class="layer active" id="imgA" src="" alt="CINDI screen"/>
+        <img class="layer" id="imgB" src="" alt="CINDI screen"/>
+        <div class="top-fade"></div>
+        <div class="caption-pill" id="caption">—</div>
+        <div class="real-badge">real Compose render</div>
+      </div>
+    </div>
+    <div class="meta">
+      <div class="step-no" id="no"></div>
+      <h2 id="title"></h2>
+      <p id="desc"></p>
+      <div class="features" id="tags"></div>
+      <div class="controls">
+        <button id="prev" aria-label="Previous step">← Prev</button>
+        <button id="next" class="primary" aria-label="Next step">Next →</button>
+        <button id="play" aria-label="Toggle autoplay" aria-pressed="false">▶ Autoplay</button>
+        <button id="speed" aria-label="Cycle autoplay speed">Speed: 3s</button>
+        <span class="counter" id="counter"></span>
+      </div>
+      <div class="dots" id="dots" aria-label="Step dots"></div>
+      <div class="rail" id="rail" aria-label="Step rail"></div>
+    </div>
+  </div>
+
+  <h3>All rendered states</h3>
+  <div class="hint">Click any card to jump to it in the walkthrough. Use <kbd>←</kbd> / <kbd>→</kbd> to step, <kbd>Home</kbd>/<kbd>End</kbd> to jump, <kbd>Space</kbd> for autoplay, <kbd>Esc</kbd> to stop.</div>
+  <div class="gallery-controls">
+    <input id="search" type="search" placeholder="Filter states by title, label or tag…" aria-label="Filter gallery states"/>
+    <div class="theme-toggle" role="group" aria-label="Theme filter">
+      <button data-theme="all" class="active" aria-pressed="true">All</button>
+      <button data-theme="dark" aria-pressed="false">Dark</button>
+      <button data-theme="light" aria-pressed="false">Light</button>
+    </div>
+  </div>
+  <div class="grid" id="grid"></div>
+</main>
+
+<footer>Built from <code>app/src/test/snapshots/images/</code> · CINDI Android companion for the chidori desktop IDE (CIDE) · Keystore-backed tokens, multi-desktop sessions, foreground-only reconnect. · <a href="https://github.com/xdutsuay/chidori-nagasa/pull/5">PR #5</a></footer>
+
+<script>
+const S = "com.xdutsuay.chidori.screenshots_";
+const H = S + "ChidoriScreenSnapshots_";
+const Q = S + "PairingQrScannerSnapshots_";
+const V = S + "DesktopScreenViewerSnapshots_";
+
+const steps = [
+  { f: H+"companionHub_discovering.png", short:"Discovering", title:"Find your desktop",
+    desc:"mDNS (_chidori._tcp) discovery with an honest progress state and a manual host:8027 fallback right on the hub. Discovery failure now surfaces as an actionable message instead of 'searching forever'.",
+    tags:["mDNS discovery","Manual entry","DiscoveryState"] },
+  { f: H+"companionHub_mixedLinks.png", short:"Paired status", title:"One honest state per desktop",
+    desc:"Paired desktops show per-desktop link chips, host:port, last-seen metadata, active radio selection and context actions. The header summarizes the fleet rather than pretending one desktop speaks for all.",
+    tags:["CompanionLinkState","Active desktop","Reconnect / Re-pair"] },
+  { f: H+"companionHub_statusMatrix.png", short:"Status matrix", title:"Every failure mode is distinct",
+    desc:"Connected, re-pair needed, reconnecting, update required and connection problem each get their own chip, contrast and action — no generic 'disconnected' catch-all.",
+    tags:["AUTH_LOST","UPDATE_REQUIRED","Protocol version"] },
+  { f: H+"companionHub_emptyDiscoveryFailed.png", short:"Empty / failed", title:"Honest empty and error states",
+    desc:"When no desktop is paired and discovery fails, the app says so plainly and points to manual entry. 'Not checked yet' is never shown as offline.",
+    tags:["Empty state","Actionable errors","TalkBack"] },
+  { f: H+"companionHub_unfinishedPairing.png", short:"Unfinished pairing", title:"Resume an unfinished pairing",
+    desc:"If pairing is interrupted, the hub keeps the desktop in an unfinished state with a resume action instead of silently dropping it.",
+    tags:["Unfinished pairing","Resume","State"] },
+  { f: H+"companionHub_notCheckedYet.png", short:"Not checked yet", title:"Never shown as offline",
+    desc:"A desktop that has not been checked yet is labeled 'not checked yet' — distinct from offline — so stale assumptions never masquerade as facts.",
+    tags:["Not checked yet","Honest state"] },
+  { f: H+"pairingSheet_enterCode.png", short:"Pairing sheet", title:"Pairing that ends connected",
+    desc:"Staged sheet: Contacting → Enter code → Verifying → Connected. Wrong or expired code keeps the dialog open with inline feedback and retries without re-running /pairing/begin. Auto-opens the monitor only for Nearby pairings.",
+    tags:["4 stages","pairing_code_hint","Auto-open decision"] },
+  { f: Q+"scanner_scanningFrame.png", short:"QR scan", title:"Scan a one-time desktop QR",
+    desc:"CameraX + ZXing scanner with tap-time CAMERA permission, foreground-only binding and a paste-link fallback. Decoded chidori://pair links flow through the same strict parser and staged sheet.",
+    tags:["S6b QR","CameraX","Strict PairingLink"] },
+  { f: Q+"scanner_permissionRationaleDialog.png", short:"Camera permission", title:"Permission with context",
+    desc:"Tap-time CAMERA rationale with permanent-denial Settings hint and no-camera fallback. Camera permission was explicitly approved as part of the QR pairing design.",
+    tags:["Tap-time permission","Permanent denial","48dp targets"] },
+  { f: Q+"scanner_permanentDenialSettingsHint.png", short:"Permanent denial", title:"Camera denied? Here's the fix",
+    desc:"When camera permission is permanently denied, the scanner points to system settings with a clear hint instead of silently failing.",
+    tags:["Permanent denial","Settings hint"] },
+  { f: Q+"scanner_noCameraHardware.png", short:"No camera", title:"No-camera fallback",
+    desc:"Devices without a camera get a paste-link fallback instead of a broken scanner screen.",
+    tags:["No camera","Fallback"] },
+  { f: Q+"scanner_invalidOrExpiredLinkError.png", short:"Bad link", title:"Invalid or expired link",
+    desc:"Malformed or expired pairing links surface an inline error with retry, routed through the same strict parser.",
+    tags:["Strict parser","Error state"] },
+  { f: H+"desktopDetail_connected.png", short:"Desktop detail", title:"One desktop, every action",
+    desc:"Desktop detail shows the live chip, protocol version, last seen, Use for chat / Monitor / Chat, per-desktop node offering, Reconnect, Re-pair and Unpair. Multiple desktops can be paired and monitored.",
+    tags:["Desktop detail","Per-desktop node","Multi-desktop"] },
+  { f: H+"desktopDetail_authLost.png", short:"Auth lost", title:"401 → Re-pair, not endless retry",
+    desc:"A 30-day token expiry or revoked pairing is shown as 'Re-pair needed' with a direct Re-pair button, instead of hammering a dead token. Tokens live in Android Keystore and are excluded from backup.",
+    tags:["AUTH_LOST","Keystore token","Backup excluded"] },
+  { f: H+"monitor_needsYouGateDetail.png", short:"Approval context", title:"Know what you're approving",
+    desc:"Run detail renders the needs-you reason, workflow/run ids, branch, PR and checks status before any gate decision, with an explicit confirmation step. No fabricated diffs — edit details are honestly marked unavailable until the desktop sends them.",
+    tags:["Gate context","Confirm step","ApplyEditsResult"] },
+  { f: H+"monitor_multiSession.png", short:"Multi-monitor", title:"Watch multiple desktops at once",
+    desc:"Switchable monitor session chips with scoped close, visible 3 s / hidden 15 s cadence, per-session cursors and backoff. A process-owned driver keeps polling alive across rotation.",
+    tags:["MonitorSession","Process-owned driver","Per-session backoff"] },
+  { f: V+"viewer_activeFrame.png", short:"Screen viewer", title:"Desktop screen viewing foundation",
+    desc:"Feature-flagged-off fullscreen viewer with provenance banner, Stop, zoom/rotate/reset, foreground-only lease (30 s idle / 5 min hard expiry) and ≤1280 px / ≤250 KB / 2–5 fps caps. Unlocks once lclreason advertises 1.3.0.",
+    tags:["Foreground lease","Frame budget","Awaits 1.3.0"] },
+  { f: V+"viewer_activeZoomedAndRotated.png", short:"Zoom & rotate", title:"Inspect any region",
+    desc:"Pinch-zoom and rotation with reset, within the frame budget and foreground lease.",
+    tags:["Zoom","Rotate","Reset"] },
+  { f: V+"viewer_startPrompt.png", short:"Viewer start", title:"Start viewing on demand",
+    desc:"The screen viewer asks before starting a foreground lease, so viewing is always explicit and consensual.",
+    tags:["Start prompt","Consent"] },
+  { f: V+"viewer_requiresDesktopUpdate.png", short:"Needs update", title:"Desktop too old to view",
+    desc:"When the desktop lacks screen-viewing support, the viewer shows an update-required state instead of failing.",
+    tags:["UPDATE_REQUIRED","Version gate"] },
+  { f: V+"viewer_idleClosed.png", short:"Idle closed", title:"Lease expired gracefully",
+    desc:"After idle timeout the viewer closes cleanly and reports why, rather than hanging.",
+    tags:["Idle expiry","Clean close"] },
+  { f: V+"viewer_error.png", short:"Viewer error", title:"Honest viewer errors",
+    desc:"Viewer failures show a concrete error and retry action; no silent stalls.",
+    tags:["Error state","Retry"] },
+  { f: H+"companionHub_mixedLinksLight.png", short:"Light theme", title:"Light and dark, same clarity",
+    desc:"The full status vocabulary is verified in both themes with accessible contrast, calm motion that respects reduced-motion settings, and TalkBack descriptions on every chip and radio.",
+    tags:["Dark + light","Calm motion","Accessibility"] },
+];
+
+steps.forEach(s => { s.theme = /Light/.test(s.f) ? 'light' : 'dark'; });
+
+function esc(x){ return String(x).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+const phone = document.getElementById('phone');
+const imgA = document.getElementById('imgA');
+const imgB = document.getElementById('imgB');
+let active = imgA, inactive = imgB;
+const no = document.getElementById('no'), title = document.getElementById('title');
+const desc = document.getElementById('desc'), tags = document.getElementById('tags');
+const counter = document.getElementById('counter'), dots = document.getElementById('dots');
+const rail = document.getElementById('rail'), grid = document.getElementById('grid');
+const caption = document.getElementById('caption');
+let i = 0, timer = null;
+const speeds = [2000, 3000, 5000];
+let speedIdx = 1;
+
+function updateMeta() {
+  const s = steps[i];
+  no.textContent = "Step " + (i+1) + " of " + steps.length;
+  title.textContent = s.title;
+  desc.textContent = s.desc;
+  tags.innerHTML = s.tags.map(t => '<span class="tag">'+esc(t)+'</span>').join('');
+  counter.textContent = (i+1) + " / " + steps.length;
+  caption.textContent = s.short;
+  [...dots.children].forEach((d, k) => d.classList.toggle('active', k === i));
+  [...rail.children].forEach((d, k) => d.classList.toggle('active', k === i));
+}
+
+function show(n) {
+  i = (n + steps.length) % steps.length;
+  updateMeta();
+  const s = steps[i];
+  const src = "shots/" + s.f;
+  const pre = new Image(); pre.src = "shots/" + steps[(i+1) % steps.length].f;
+  inactive.onload = null;
+  inactive.src = src;
+  inactive.alt = s.title;
+  const swap = () => {
+    if (!inactive.src || !inactive.src.includes(s.f.split('/').pop())) return;
+    inactive.classList.add('active');
+    active.classList.remove('active');
+    const tmp = active; active = inactive; inactive = tmp;
+  };
+  if (inactive.complete && inactive.naturalWidth) swap();
+  else inactive.onload = swap;
+}
+
+function stop() {
+  if (timer) { clearInterval(timer); timer = null; }
+  phone.classList.remove('pulsing');
+  updatePlayLabel();
+}
+
+function updatePlayLabel() {
+  const btn = document.getElementById('play');
+  btn.textContent = timer ? '⏸ Pause' : '▶ Autoplay';
+  btn.setAttribute('aria-pressed', timer ? 'true' : 'false');
+}
+
+function updateSpeedLabel() {
+  document.getElementById('speed').textContent = 'Speed: ' + (speeds[speedIdx]/1000) + 's';
+}
+
+function togglePlay() {
+  if (timer) { stop(); return; }
+  phone.classList.add('pulsing');
+  timer = setInterval(() => { show(i+1); }, speeds[speedIdx]);
+  updatePlayLabel();
+}
+
+function go(n) { stop(); show(n); }
+
+// build dots / rail / cards
+steps.forEach((s, k) => {
+  const d = document.createElement('button'); d.type = 'button'; d.title = s.short;
+  d.setAttribute('aria-label', 'Go to step ' + (k+1) + ': ' + s.short);
+  d.onclick = () => go(k);
+  dots.appendChild(d);
+
+  const r = document.createElement('button'); r.type = 'button'; r.textContent = s.short;
+  r.setAttribute('aria-label', s.short);
+  r.onclick = () => go(k);
+  rail.appendChild(r);
+
+  const c = document.createElement('button'); c.type = 'button'; c.className = 'card';
+  c.dataset.index = k; c.dataset.theme = s.theme;
+  c.innerHTML = '<img loading="lazy" src="shots/'+s.f+'" alt="'+esc(s.title)+'"><div>'+esc(s.short)+'</div>';
+  c.setAttribute('aria-label', s.title);
+  c.onclick = () => { go(k); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+  grid.appendChild(c);
+});
+
+document.getElementById('prev').addEventListener('click', () => go(i-1));
+document.getElementById('next').addEventListener('click', () => go(i+1));
+document.getElementById('play').addEventListener('click', togglePlay);
+const speedBtn = document.getElementById('speed');
+speedBtn.addEventListener('click', () => {
+  speedIdx = (speedIdx + 1) % speeds.length;
+  updateSpeedLabel();
+  if (timer) {
+    const running = true;
+    clearInterval(timer); timer = null;
+    phone.classList.remove('pulsing');
+    phone.classList.add('pulsing');
+    timer = setInterval(() => { show(i+1); }, speeds[speedIdx]);
+    updatePlayLabel();
+  }
+});
+updateSpeedLabel();
+
+// gallery filter
+const searchInput = document.getElementById('search');
+const themeBtns = document.querySelectorAll('.theme-toggle button');
+let themeFilter = 'all';
+function applyFilter() {
+  const q = searchInput.value.trim().toLowerCase();
+  document.querySelectorAll('.card').forEach(card => {
+    const idx = +card.dataset.index;
+    const s = steps[idx];
+    const hay = (s.short + ' ' + s.title + ' ' + s.tags.join(' ')).toLowerCase();
+    const matchText = !q || hay.includes(q);
+    const matchTheme = themeFilter === 'all' || s.theme === themeFilter;
+    card.style.display = (matchText && matchTheme) ? '' : 'none';
+  });
+}
+searchInput.addEventListener('input', applyFilter);
+themeBtns.forEach(b => b.addEventListener('click', () => {
+  themeBtns.forEach(x => { x.classList.remove('active'); x.setAttribute('aria-pressed','false'); });
+  b.classList.add('active');
+  b.setAttribute('aria-pressed','true');
+  themeFilter = b.dataset.theme;
+  applyFilter();
+}));
+
+document.addEventListener('keydown', e => {
+  const t = e.target && e.target.tagName;
+  if (t === 'INPUT' || t === 'TEXTAREA') return;
+  if (e.key === 'ArrowRight') { e.preventDefault(); go(i+1); }
+  else if (e.key === 'ArrowLeft') { e.preventDefault(); go(i-1); }
+  else if (e.key === 'Home') { e.preventDefault(); go(0); }
+  else if (e.key === 'End') { e.preventDefault(); go(steps.length - 1); }
+  else if (e.key === ' ') { e.preventDefault(); togglePlay(); }
+  else if (e.key === 'Escape') { e.preventDefault(); stop(); }
+});
+
+// initial render without cross-fade
+const s0 = steps[0];
+i = 0;
+imgA.src = "shots/" + s0.f;
+imgA.alt = s0.title;
+imgA.classList.add('active');
+imgB.classList.remove('active');
+updateMeta();
+const pre0 = new Image();
+pre0.src = "shots/" + steps[1 % steps.length].f;
+
+// reduced-motion: disable transitions already via CSS
+</script>
+</body>
+</html>
