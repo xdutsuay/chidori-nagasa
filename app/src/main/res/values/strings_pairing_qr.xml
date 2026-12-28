@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- S6b camera QR scanner (PAIRING-LINK-QR-SPEC.md §2.5/§2.6). Own file so
+     parallel strings.xml / strings_pairing_link.xml edits never collide.
+     Messages never echo the scanned payload or its one-time code. -->
+<resources>
+    <string name="pairing_qr_scan_action">Scan QR code</string>
+    <string name="pairing_qr_title">Scan pairing QR</string>
+    <string name="pairing_qr_close">Close scanner</string>
+    <string name="pairing_qr_frame_description">Align the chidori desktop pairing QR code inside this square frame.</string>
+    <string name="pairing_qr_instructions">Point the camera at the QR shown by your desktop\'s Pair device action. The link works once and expires in 5 minutes.</string>
+    <string name="pairing_qr_paste_action">Paste link instead</string>
+    <string name="pairing_qr_link_error_description">Pairing link error: %1$s</string>
+
+    <string name="pairing_qr_permission_rationale_title">Camera access for pairing</string>
+    <string name="pairing_qr_permission_rationale_body">Camera is used only to scan a chidori desktop pairing QR code. You can paste the link instead.</string>
+    <string name="pairing_qr_allow_camera">Allow camera</string>
+
+    <string name="pairing_qr_permanent_denial_title">Camera access is off</string>
+    <string name="pairing_qr_permanent_denial_body">Camera access is off. Enable it in Android settings, or paste the pairing link.</string>
+    <string name="pairing_qr_open_settings">Open settings</string>
+    <string name="pairing_qr_enter_code_action">Enter code</string>
+
+    <string name="pairing_qr_no_hardware_title">No camera available</string>
+    <string name="pairing_qr_no_hardware_body">This device has no camera. Paste the pairing link or enter the desktop\'s 6-digit code instead.</string>
+
+    <string name="pairing_qr_decoder_unavailable_title">Scanner unavailable</string>
+    <string name="pairing_qr_decoder_unavailable_body">Couldn\'t start the QR scanner. Paste the pairing link or enter the 6-digit code instead.</string>
+
+    <string name="pairing_qr_not_pairing_code">That QR isn\'t a chidori pairing code. Try again or paste the link.</string>
+</resources>

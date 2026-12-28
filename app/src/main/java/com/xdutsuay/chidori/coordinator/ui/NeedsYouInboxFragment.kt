@@ -16,8 +16,8 @@ import com.xdutsuay.chidori.R
 import com.xdutsuay.chidori.theme.PlaygroundTheme
 
 /**
- * Hub "Needs you" inbox — lists blocked desktop runs and deep-links into
- * Chidori Desktop monitor for approve/reject.
+ * Hub "Needs you" inbox — lists blocked desktop runs grouped by desktop and
+ * deep-links into Chidori Desktop monitor for approve/reject.
  */
 class NeedsYouInboxFragment : Fragment() {
 
@@ -34,14 +34,19 @@ class NeedsYouInboxFragment : Fragment() {
                 val items by viewModel.items.collectAsStateWithLifecycle()
                 val loading by viewModel.loading.collectAsStateWithLifecycle()
                 val status by viewModel.statusMessage.collectAsStateWithLifecycle()
+                val staleInstanceIds by viewModel.staleInstanceIds.collectAsStateWithLifecycle()
                 NeedsYouInboxScreen(
                     items = items,
                     loading = loading,
                     statusMessage = status,
+                    staleInstanceIds = staleInstanceIds,
                     onBack = { findNavController().popBackStack() },
                     onItemClick = { item ->
-                        viewModel.openItem(item)
-                        if (findNavController().currentDestination?.id == R.id.nav_needs_you) {
+                        // Only navigate when the desktop is still paired; an
+                        // unpaired row clears its stale deep link and stays here.
+                        if (viewModel.openItem(item) &&
+                            findNavController().currentDestination?.id == R.id.nav_needs_you
+                        ) {
                             findNavController().navigate(R.id.action_needs_you_to_chidori)
                         }
                     },
@@ -52,6 +57,12 @@ class NeedsYouInboxFragment : Fragment() {
 
     override fun onResume() {
         super.onResume()
-        viewModel.refresh()
+        // Foreground-only polling; returning resets every desktop's backoff.
+        viewModel.onForeground()
+    }
+
+    override fun onPause() {
+        viewModel.onBackground()
+        super.onPause()
     }
 }

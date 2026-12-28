@@ -10,6 +10,8 @@ import com.xdutsuay.chidori.coordinator.model.InstanceId
 import com.xdutsuay.chidori.coordinator.model.ProtocolVersion
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -22,6 +24,14 @@ private const val TAG = "InstanceDiscovery"
 // NsdManager.discoverServices appends ".local." itself — a trailing dot here
 // double-suffixes the query and silently finds nothing (protocol §2.1).
 private const val SERVICE_TYPE = "_chidori._tcp"
+
+/**
+ * Whether mDNS discovery is actually running. Protocol §2.1 calls out that
+ * some OEM Wi-Fi stacks silently fail multicast discovery; surfacing [FAILED]
+ * (and [IDLE] when stopped) lets the Companion screen point at manual
+ * host:port instead of claiming to be "looking" forever.
+ */
+enum class DiscoveryState { IDLE, STARTING, ACTIVE, FAILED }
 
 /**
  * Finds `lclreason` desktop instances on the local network. Protocol §2.1:
@@ -39,6 +49,8 @@ interface InstanceDiscovery {
      * from the emitted set once its advertisement stops (see TEST_PLAN.md §2.2).
      */
     fun observeDiscoveredInstances(): Flow<List<DiscoveredInstance>>
+
+    fun observeDiscoveryState(): StateFlow<DiscoveryState>
 
     fun startDiscovery()
     fun stopDiscovery()
@@ -62,6 +74,7 @@ class NsdInstanceDiscovery(context: Context) : InstanceDiscovery {
         .getSystemService(Context.WIFI_SERVICE) as WifiManager
 
     private val discovered = MutableStateFlow<Map<String, DiscoveredInstance>>(emptyMap())
+    private val discoveryState = MutableStateFlow(DiscoveryState.IDLE)
     private var listener: NsdManager.DiscoveryListener? = null
 
     // Several OEM WiFi stacks silently drop multicast/mDNS packets without
@@ -76,11 +89,15 @@ class NsdInstanceDiscovery(context: Context) : InstanceDiscovery {
     override fun observeDiscoveredInstances(): Flow<List<DiscoveredInstance>> =
         discovered.map { it.values.toList() }
 
+    override fun observeDiscoveryState(): StateFlow<DiscoveryState> = discoveryState.asStateFlow()
+
     override fun startDiscovery() {
         if (listener != null) return
+        discoveryState.value = DiscoveryState.STARTING
         val discoveryListener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) {
                 Log.d(TAG, "Discovery started for $serviceType")
+                discoveryState.value = DiscoveryState.ACTIVE
             }
 
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
@@ -112,6 +129,7 @@ class NsdInstanceDiscovery(context: Context) : InstanceDiscovery {
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
                 Log.e(TAG, "Start discovery failed: $errorCode")
                 listener = null
+                discoveryState.value = DiscoveryState.FAILED
                 multicastLock?.let { lock -> runCatching { lock.release() } }
                 multicastLock = null
             }
@@ -122,6 +140,9 @@ class NsdInstanceDiscovery(context: Context) : InstanceDiscovery {
 
             override fun onDiscoveryStopped(serviceType: String) {
                 Log.d(TAG, "Discovery stopped")
+                if (discoveryState.value != DiscoveryState.FAILED) {
+                    discoveryState.value = DiscoveryState.IDLE
+                }
             }
         }
         listener = discoveryListener
@@ -129,7 +150,18 @@ class NsdInstanceDiscovery(context: Context) : InstanceDiscovery {
             setReferenceCounted(true)
             acquire()
         }
-        nsdManager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discoveryListener)
+        // discoverServices can throw synchronously (e.g. an OEM NSD stack
+        // rejecting a second registration); surface it as FAILED instead of
+        // crashing the ViewModel that started discovery.
+        runCatching {
+            nsdManager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, discoveryListener)
+        }.onFailure { e ->
+            Log.e(TAG, "discoverServices threw", e)
+            listener = null
+            discoveryState.value = DiscoveryState.FAILED
+            multicastLock?.let { lock -> runCatching { lock.release() } }
+            multicastLock = null
+        }
     }
 
     override fun stopDiscovery() {
@@ -141,6 +173,7 @@ class NsdInstanceDiscovery(context: Context) : InstanceDiscovery {
         multicastLock?.let { lock -> runCatching { lock.release() } }
         multicastLock = null
         discovered.value = emptyMap()
+        discoveryState.value = DiscoveryState.IDLE
     }
 
     private fun publishResolved(info: NsdServiceInfo) {

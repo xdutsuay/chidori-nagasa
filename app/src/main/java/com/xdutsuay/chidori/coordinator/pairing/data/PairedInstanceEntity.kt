@@ -9,6 +9,16 @@ import androidx.room.PrimaryKey
  * `lmplayground.db` (see [CoordinatorDatabase]) so `net/coordinator` stays
  * free of any compile- or schema-time coupling to `data/AppDatabase`, per
  * `CHIDORI_PROTOCOL.md` §3.4.
+ *
+ * This table holds instance metadata only. The bearer auth token lives in a
+ * Keystore-backed `secrets.SecretStore`, keyed by [instanceId] (v1's plaintext
+ * `authToken` column was dropped by the 1 → 2 migration).
+ *
+ * The four nullable columns added in v3 (M2) are per-desktop connection
+ * metadata: [lastUsedAtEpochMillis] doubles as the durable "active desktop"
+ * selection (the newest value wins), so no separate preference record is
+ * needed. They stay null for rows migrated from v2 until something writes
+ * them.
  */
 @Entity(tableName = "paired_instances")
 data class PairedInstanceEntity(
@@ -19,7 +29,9 @@ data class PairedInstanceEntity(
     /** One of PairingState.name — stored as a string for easy manual DB inspection while debugging. */
     val pairingState: String,
     val nodeModeEnabled: Boolean,
-    /** Bearer token issued at pairing confirmation (WIRE_CONTRACT.md). Cleared on unpair. */
-    val authToken: String?,
     val pairedAtEpochMillis: Long,
+    val lastSeenAtEpochMillis: Long? = null,
+    val lastConnectedAtEpochMillis: Long? = null,
+    val lastProtocolVersion: String? = null,
+    val lastUsedAtEpochMillis: Long? = null,
 )

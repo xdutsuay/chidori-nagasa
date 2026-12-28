@@ -2,6 +2,8 @@ package com.xdutsuay.chidori.coordinator.ui
 
 import com.xdutsuay.chidori.coordinator.model.AgentRunSummary
 import com.xdutsuay.chidori.coordinator.model.CoordinatorStatusInfo
+import com.xdutsuay.chidori.coordinator.transport.CoordinatorHttpException
+import com.xdutsuay.chidori.coordinator.transport.isAuthLost
 
 /**
  * Pure poll-evaluation helpers for the coordinator monitor (PRD §6.3 / KMA-128).
@@ -21,6 +23,26 @@ internal sealed interface MonitorPollEvaluation {
         val runs: List<AgentRunSummary>?,
         val warningMessage: String?,
     ) : MonitorPollEvaluation
+}
+
+/**
+ * What a monitor poll means for the reconnect loop:
+ * - [SUCCESS]: at least one endpoint answered and nothing said the token is dead.
+ * - [RETRYABLE_FAILURE]: network/server problem; back off and retry.
+ * - [AUTH_LOST]: a 401/403 anywhere; stop retrying and show Re-pair.
+ */
+enum class MonitorPollOutcome { SUCCESS, RETRYABLE_FAILURE, AUTH_LOST }
+
+internal fun monitorPollOutcome(
+    statusResult: Result<CoordinatorStatusInfo>,
+    runsResult: Result<List<AgentRunSummary>>,
+): MonitorPollOutcome {
+    val failures = listOfNotNull(statusResult.exceptionOrNull(), runsResult.exceptionOrNull())
+    return when {
+        failures.any { it.isAuthLost() } -> MonitorPollOutcome.AUTH_LOST
+        failures.isEmpty() -> MonitorPollOutcome.SUCCESS
+        else -> MonitorPollOutcome.RETRYABLE_FAILURE
+    }
 }
 
 internal fun evaluateMonitorPoll(
@@ -68,7 +90,11 @@ internal fun runningStepsFromRuns(runs: List<AgentRunSummary>): Map<String, Stri
         run.currentStep?.takeIf { it.isNotBlank() }?.let { run.runId to it }
     }.toMap()
 
-internal fun describePollThrowable(t: Throwable): String {
-    val name = t.javaClass.simpleName
-    return if (t.message != null) "$name: ${t.message}" else name
+internal fun describePollThrowable(t: Throwable): String = when {
+    // HTTP failures already say what failed; the exception class name is
+    // developer noise on screen. 401/403 get the user-facing re-pair wording.
+    t is CoordinatorHttpException && t.isAuthLost -> "Pairing expired or revoked (HTTP ${t.code})"
+    t is CoordinatorHttpException -> t.message ?: "Desktop error (HTTP ${t.code})"
+    t.message != null -> "${t.javaClass.simpleName}: ${t.message}"
+    else -> t.javaClass.simpleName
 }

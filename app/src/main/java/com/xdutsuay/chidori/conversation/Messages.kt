@@ -3,6 +3,7 @@ package com.xdutsuay.chidori.conversation
 import android.net.Uri
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+// animateItem is an extension on Modifier within LazyItemScope; no import needed
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -33,6 +35,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.xdutsuay.chidori.R
+import com.xdutsuay.chidori.theme.rememberMotionEnabled
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.hazeEffect
@@ -68,6 +71,7 @@ fun Messages(
     onImageClick: (Uri) -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
+    val motionEnabled = rememberMotionEnabled()
 
     Box(modifier = modifier.pointerInput(Unit) {
         detectTapGestures(onPress = {
@@ -89,13 +93,17 @@ fun Messages(
                 key = { _, msg -> msg.id }
             ) { index, content ->
                 val isLast = index == messages.lastIndex
-                Message(
-                    msg = content,
-                    isUserMe = content.author == "User",
-                    showActions = !(isLast && isGenerating),
-                    onTokenCountClicked = onTokenCountClicked,
-                    onImageClick = onImageClick
-                )
+                Column(
+                    modifier = Modifier,
+                ) {
+                    Message(
+                        msg = content,
+                        isUserMe = content.author == "User",
+                        showActions = !(isLast && isGenerating),
+                        onTokenCountClicked = onTokenCountClicked,
+                        onImageClick = onImageClick
+                    )
+                }
             }
             item {
                 // Each Message already adds bottom = 8.dp padding, so this

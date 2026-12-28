@@ -423,6 +423,12 @@ android {
     }
 }
 
+ksp {
+    // Exported Room schemas live next to the module (app/schemas) so database
+    // migrations can be reviewed in diffs and validated by migration tests.
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 // ── Play Store screenshot organization ───────────────────────────────
 // Paparazzi writes files like "pkg_StoreScreenshots_scene0_hero[French].png"
 // Play Store expects fastlane/metadata/android/{locale}/images/phoneScreenshots/{n}_{name}.png
@@ -568,6 +574,11 @@ dependencies {
     implementation(libs.okhttp3)
     implementation(libs.okhttp.tls)
     implementation(libs.zxing.core)
+    // S6b: one-time desktop pairing QR scan (PAIRING-LINK-QR-SPEC.md §4.2).
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.compose)
     implementation(libs.jsoup)
     implementation("androidx.javascriptengine:javascriptengine:1.0.0-beta01")
 

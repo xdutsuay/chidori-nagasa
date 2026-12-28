@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="companion_widget_label">Needs you</string>
+    <string name="companion_widget_description">Shows needs-you runs from paired desktops and opens the Needs-you inbox.</string>
+    <string name="companion_widget_empty">Nothing needs you right now</string>
+    <string name="companion_widget_top_desktop">%1$s needs you</string>
+    <string name="companion_widget_stale">Unreachable · last known</string>
+</resources>

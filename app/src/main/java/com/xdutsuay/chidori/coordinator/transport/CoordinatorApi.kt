@@ -13,7 +13,10 @@ import com.xdutsuay.chidori.coordinator.model.CoordinatorStatus
 import com.xdutsuay.chidori.coordinator.model.CoordinatorStatusInfo
 import com.xdutsuay.chidori.coordinator.model.InstanceId
 import com.xdutsuay.chidori.coordinator.model.NotificationsPage
+import com.xdutsuay.chidori.coordinator.model.ProtocolCompatibility
+import com.xdutsuay.chidori.coordinator.model.ProtocolOffer
 import com.xdutsuay.chidori.coordinator.model.ProtocolVersion
+import com.xdutsuay.chidori.coordinator.model.protocolCompatibility
 import com.xdutsuay.chidori.coordinator.model.ProposedEdit
 import com.xdutsuay.chidori.coordinator.model.RemoteChatMessage
 import com.xdutsuay.chidori.coordinator.model.RunPR
@@ -38,6 +41,9 @@ import java.util.concurrent.TimeUnit
 
 private const val TAG = "CoordinatorApi"
 
+private const val HTTP_UNAUTHORIZED = 401
+private const val HTTP_FORBIDDEN = 403
+
 /**
  * Surfaces *why* a pairing attempt failed (protocol §2.2's handshake is the
  * one place a silent failure is actively harmful to debug — see
@@ -47,13 +53,96 @@ private const val TAG = "CoordinatorApi"
  * sensitive (no auth tokens, no full request bodies).
  */
 sealed interface PairingOutcome {
-    data object Success : PairingOutcome
+    /**
+     * [pairingCodeHint] is the optional `pairing_code_hint` from
+     * WIRE_CONTRACT.md §2.2: descriptive guidance shown next to the code
+     * entry field (never the code itself).
+     */
+    data class Success(val pairingCodeHint: String? = null) : PairingOutcome
     data class Failure(val reason: String) : PairingOutcome
 }
 
 sealed interface PairingConfirmResult {
     data class Success(val confirmation: PairingConfirmation) : PairingConfirmResult
-    data class Failure(val reason: String) : PairingConfirmResult
+    data class Failure(
+        val reason: String,
+        /** HTTP status when the desktop answered; null for transport failures. */
+        val statusCode: Int? = null,
+        /** Optional machine-readable error from the 403 body (spec §1.3), whitelisted. */
+        val errorCode: String? = null,
+        /** True for an IOException/timeout, as opposed to a desktop response. */
+        val isNetworkError: Boolean = false,
+    ) : PairingConfirmResult
+}
+
+/**
+ * Non-success HTTP response from an authenticated call. [code] is the status.
+ *
+ * 401/403 means the stored bearer token is no longer accepted (it expired, or
+ * the pairing was revoked from the desktop's Settings) and the UI must show
+ * "Re-pair", not a generic "disconnected": retrying with the same token can
+ * never succeed (protocol §2.2). Every other code is a retryable transport
+ * problem.
+ */
+class CoordinatorHttpException(
+    val code: Int,
+    message: String,
+) : IOException(message) {
+    val isAuthLost: Boolean
+        get() = code == HTTP_UNAUTHORIZED || code == HTTP_FORBIDDEN
+}
+
+/** True when [this] failure means the pairing token is gone (see [CoordinatorHttpException]). */
+fun Throwable.isAuthLost(): Boolean = this is CoordinatorHttpException && isAuthLost
+
+private fun httpFailure(methodAndPath: String, code: Int): CoordinatorHttpException =
+    CoordinatorHttpException(code, "$methodAndPath → HTTP $code")
+
+/**
+ * Parses the optional `pairing_code_hint` from a POST /pairing/begin body
+ * (WIRE_CONTRACT.md §2.2). Absent, blank or malformed JSON yields null so an
+ * older desktop that returns an empty body still pairs normally.
+ */
+internal fun parsePairingCodeHint(body: String?): String? {
+    if (body.isNullOrBlank()) return null
+    return runCatching {
+        JSONObject(body).optString("pairing_code_hint").trim().takeIf { it.isNotBlank() }
+    }.getOrNull()
+}
+
+/**
+ * Whitelisted machine-readable `error` from a 403 /pairing/confirm body
+ * (spec §1.3). Any other value is ignored so an arbitrary server string can
+ * never reach the UI or logs.
+ */
+private val KNOWN_PAIRING_ERROR_CODES = setOf(
+    "pairing_code_expired",
+    "pairing_code_used",
+    "pairing_code_invalid",
+    "pairing_code_wrong_instance",
+)
+
+internal fun parsePairingErrorCode(body: String?): String? {
+    if (body.isNullOrBlank()) return null
+    val code = runCatching { JSONObject(body).optString("error") }.getOrNull() ?: return null
+    return code.takeIf { it in KNOWN_PAIRING_ERROR_CODES }
+}
+
+/**
+ * Parses a GET /version body (protocol §2.3). Null when the desktop didn't
+ * report a usable `recommended` version at all. `supported` is optional so an
+ * older desktop that only sends `recommended` still negotiates.
+ */
+internal fun parseProtocolOffer(body: String?): ProtocolOffer? {
+    if (body.isNullOrBlank()) return null
+    val json = runCatching { JSONObject(body) }.getOrNull() ?: return null
+    val recommended = json.optString("recommended").takeIf { it.isNotBlank() } ?: return null
+    val supported = json.optJSONArray("supported")?.let { arr ->
+        (0 until arr.length()).mapNotNull { i ->
+            arr.optString(i).takeIf { it.isNotBlank() }?.let(::ProtocolVersion)
+        }
+    } ?: emptyList()
+    return ProtocolOffer(ProtocolVersion(recommended), supported)
 }
 
 /** Short, UI-safe description of a caught exception — e.g. the platform's
@@ -90,11 +179,37 @@ data class PairingConfirmation(
 interface CoordinatorApi {
     fun observeConnectionState(instanceId: InstanceId): Flow<CoordinatorConnectionState>
 
+    /**
+     * Drops every in-memory transport entry for [instanceId] (connection state
+     * and any open chat socket). Called on unpair so a later re-pair starts
+     * clean instead of inheriting a stale AUTH_LOST/chat stream. Default is a
+     * no-op so simple fakes don't have to implement it.
+     */
+    suspend fun disconnect(instanceId: InstanceId) {}
+
     suspend fun negotiateProtocolVersion(instanceId: InstanceId, clientVersion: ProtocolVersion): ProtocolVersion
+
+    /**
+     * Lightweight reachability probe for the Companion screen (GET /version,
+     * protocol §2.3). Unlike [negotiateProtocolVersion] it never swallows a
+     * failure: throws IOException when the desktop can't be reached, so the
+     * caller can distinguish "offline" from "answered with an old version".
+     * Runs with short timeouts because it is repeated while the screen is open.
+     */
+    suspend fun probeVersion(instanceId: InstanceId): ProtocolOffer
 
     suspend fun beginPairing(instanceId: InstanceId, host: String, port: Int): PairingOutcome
 
     suspend fun confirmPairing(instanceId: InstanceId, code: String): PairingConfirmResult
+
+    /**
+     * S6a link/QR path: POST /pairing/confirm directly to the link's
+     * [host]:[port] with the desktop pre-seeded one-time challenge — no
+     * `/pairing/begin` call (spec §1.3). Default keeps existing fakes
+     * backward compatible.
+     */
+    suspend fun confirmPairingAt(host: String, port: Int, code: String): PairingConfirmResult =
+        error("Link pairing is not implemented by this CoordinatorApi")
 
     suspend fun revokePairing(instanceId: InstanceId)
 
@@ -223,6 +338,18 @@ class OkHttpCoordinatorApi(
     override fun observeConnectionState(instanceId: InstanceId): Flow<CoordinatorConnectionState> =
         connectionStateFlow(instanceId).asStateFlow()
 
+    /**
+     * Unpair cleanup (M7): close and forget that desktop's chat socket, then
+     * drop its connection state. A later observe/stream for the id recreates
+     * a fresh DISCONNECTED entry instead of resurrecting AUTH_LOST.
+     */
+    override suspend fun disconnect(instanceId: InstanceId) {
+        synchronized(chatSockets) {
+            chatSockets.remove(instanceId.value)?.close(NORMAL_CLOSURE, null)
+        }
+        connectionStates.remove(instanceId.value)
+    }
+
     private suspend fun baseUrl(instanceId: InstanceId): String? {
         val (host, port) = endpointProvider(instanceId) ?: return null
         return "http://$host:$port"
@@ -255,18 +382,33 @@ class OkHttpCoordinatorApi(
         return runCatching {
             onIo {
                 client.newCall(request).execute().use { response ->
+                    if (response.code == HTTP_UNAUTHORIZED || response.code == HTTP_FORBIDDEN) {
+                        connectionStateFlow(instanceId).value = CoordinatorConnectionState.AUTH_LOST
+                        return@use clientVersion
+                    }
                     if (!response.isSuccessful) {
                         connectionStateFlow(instanceId).value = CoordinatorConnectionState.DISCONNECTED
                         return@use clientVersion
                     }
-                    val recommended = response.body?.string()?.let { JSONObject(it) }
-                        ?.let { json -> if (json.has("recommended")) json.getString("recommended") else null }
-                    if (recommended == null) {
+                    val offer = parseProtocolOffer(response.body?.string())
+                    if (offer == null) {
+                        // Answered, but with nothing we can negotiate against.
                         connectionStateFlow(instanceId).value = CoordinatorConnectionState.UNSUPPORTED_VERSION
-                        clientVersion
-                    } else {
-                        connectionStateFlow(instanceId).value = CoordinatorConnectionState.CONNECTED
-                        ProtocolVersion(recommended)
+                        return@use clientVersion
+                    }
+                    when (protocolCompatibility(offer, clientVersion)) {
+                        ProtocolCompatibility.UNSUPPORTED -> {
+                            // The desktop is the source of truth (protocol §2.3):
+                            // keep its version so the UI can say which one it uses.
+                            connectionStateFlow(instanceId).value =
+                                CoordinatorConnectionState.UNSUPPORTED_VERSION
+                            offer.recommended
+                        }
+                        ProtocolCompatibility.SUPPORTED,
+                        ProtocolCompatibility.UNKNOWN -> {
+                            connectionStateFlow(instanceId).value = CoordinatorConnectionState.CONNECTED
+                            offer.recommended
+                        }
                     }
                 }
             }
@@ -275,6 +417,34 @@ class OkHttpCoordinatorApi(
             // call just because the network hiccupped.
             connectionStateFlow(instanceId).value = CoordinatorConnectionState.DISCONNECTED
             clientVersion
+        }
+    }
+
+    // The Companion list probes every few seconds, so a dead host must fail
+    // fast. The shared client's 10 s connect / 30 s read budget would keep a
+    // probe hanging long after the next one is due; 3 s is generous for a LAN.
+    private val probeClient by lazy {
+        client.newBuilder()
+            .connectTimeout(3, TimeUnit.SECONDS)
+            .readTimeout(3, TimeUnit.SECONDS)
+            .build()
+    }
+
+    override suspend fun probeVersion(instanceId: InstanceId): ProtocolOffer {
+        val request = authedRequest(instanceId, "/version")
+            ?.header("X-Chidori-Protocol-Version", ProtocolVersion.CURRENT.value)
+            ?.build()
+            ?: throw IOException("No known endpoint for ${instanceId.value}")
+        return onIo {
+            probeClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    // 401/403 carries isAuthLost so the Companion screen can show
+                    // "Re-pair" instead of a generic offline state.
+                    throw httpFailure("GET /version", response.code)
+                }
+                parseProtocolOffer(response.body?.string())
+                    ?: throw IOException("Desktop did not report a protocol version")
+            }
         }
     }
 
@@ -287,7 +457,7 @@ class OkHttpCoordinatorApi(
             onIo {
                 client.newCall(request).execute().use { response ->
                     if (response.isSuccessful) {
-                        PairingOutcome.Success
+                        PairingOutcome.Success(parsePairingCodeHint(response.body?.string()))
                     } else {
                         PairingOutcome.Failure("Desktop returned HTTP ${response.code} for /pairing/begin")
                     }
@@ -302,17 +472,33 @@ class OkHttpCoordinatorApi(
     override suspend fun confirmPairing(instanceId: InstanceId, code: String): PairingConfirmResult {
         val base = baseUrl(instanceId)
             ?: return PairingConfirmResult.Failure("No known address for this instance")
+        return postPairingConfirm("$base/pairing/confirm", code, "confirmPairing for ${instanceId.value}")
+    }
+
+    override suspend fun confirmPairingAt(host: String, port: Int, code: String): PairingConfirmResult =
+        postPairingConfirm("http://$host:$port/pairing/confirm", code, "confirmPairingAt $host:$port")
+
+    private suspend fun postPairingConfirm(
+        url: String,
+        code: String,
+        logContext: String,
+    ): PairingConfirmResult {
         val body = JSONObject().put("code", code).toString()
         val request = Request.Builder()
-            .url("$base/pairing/confirm")
+            .url(url)
             .post(body.toRequestBody(JSON_MEDIA_TYPE.toMediaType()))
             .build()
         return runCatching {
             onIo {
                 client.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
+                        // 403/404 on the link path means expired / already used;
+                        // keep the status (and whitelisted error code) for the UI.
+                        val errorCode = parsePairingErrorCode(runCatching { response.body?.string() }.getOrNull())
                         return@use PairingConfirmResult.Failure(
-                            "Desktop returned HTTP ${response.code} for /pairing/confirm"
+                            reason = "Desktop returned HTTP ${response.code} for /pairing/confirm",
+                            statusCode = response.code,
+                            errorCode = errorCode,
                         )
                     }
                     val bodyString = response.body?.string()
@@ -335,8 +521,8 @@ class OkHttpCoordinatorApi(
                 }
             }
         }.getOrElse { e ->
-            Log.w(TAG, "confirmPairing for ${instanceId.value} failed", e)
-            PairingConfirmResult.Failure(e.describeForUi())
+            Log.w(TAG, "$logContext failed", e)
+            PairingConfirmResult.Failure(e.describeForUi(), isNetworkError = true)
         }
     }
 
@@ -359,6 +545,12 @@ class OkHttpCoordinatorApi(
         return onIo {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
+                    // Auth failures must be distinguishable from "desktop is
+                    // busy/erroring": the monitor maps them to Re-pair, while
+                    // other codes stay a soft ERROR status.
+                    if (response.code == HTTP_UNAUTHORIZED || response.code == HTTP_FORBIDDEN) {
+                        throw httpFailure("GET /coordinator/status", response.code)
+                    }
                     return@use CoordinatorStatusInfo(
                         CoordinatorStatus.ERROR,
                         "HTTP ${response.code}",
@@ -382,7 +574,7 @@ class OkHttpCoordinatorApi(
         return onIo {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    throw IOException("GET /runs → HTTP ${response.code}")
+                    throw httpFailure("GET /runs", response.code)
                 }
                 val json = JSONObject(response.body?.string() ?: "{}")
                 val runsArray = json.optJSONArray("runs") ?: return@use emptyList()
@@ -415,7 +607,7 @@ class OkHttpCoordinatorApi(
         return onIo {
             callClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    throw IOException("GET /notifications → HTTP ${response.code}")
+                    throw httpFailure("GET /notifications", response.code)
                 }
                 val json = JSONObject(response.body?.string() ?: "{}")
                 val events = json.optJSONArray("events")?.let { arr ->
@@ -440,6 +632,7 @@ class OkHttpCoordinatorApi(
             ?: throw IOException("No known endpoint for $instanceId")
         return onIo {
             client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw httpFailure("GET /runs/$runId", response.code)
                 val json = JSONObject(response.body?.string() ?: throw IOException("Empty run detail response"))
                 val summary = json.getJSONObject("summary").toAgentRunSummary()
                 val logTailArray = json.optJSONArray("log_tail")
@@ -461,7 +654,7 @@ class OkHttpCoordinatorApi(
         onIo {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    throw IOException("POST /runs/$runId/cancel → HTTP ${response.code}")
+                    throw httpFailure("POST /runs/$runId/cancel", response.code)
                 }
             }
         }
@@ -476,7 +669,7 @@ class OkHttpCoordinatorApi(
         return onIo {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    throw IOException("POST /runs/$runId/messages → HTTP ${response.code}")
+                    throw httpFailure("POST /runs/$runId/messages", response.code)
                 }
                 val json = JSONObject(response.body?.string() ?: "{}")
                 json.optString("status", "accepted")
@@ -495,7 +688,7 @@ class OkHttpCoordinatorApi(
                 // 200 = completed, 202 = still paused — both are success for
                 // the phone (mirrors IDE approve / companion contract).
                 if (response.code != 200 && response.code != 202) {
-                    throw IOException("POST /runs/$runId/approve → HTTP ${response.code}")
+                    throw httpFailure("POST /runs/$runId/approve", response.code)
                 }
             }
         }
@@ -510,7 +703,7 @@ class OkHttpCoordinatorApi(
         onIo {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    throw IOException("POST /runs/$runId/reject → HTTP ${response.code}")
+                    throw httpFailure("POST /runs/$runId/reject", response.code)
                 }
             }
         }
@@ -528,7 +721,7 @@ class OkHttpCoordinatorApi(
         return onIo {
             client.newCall(httpRequest).execute().use { response ->
                 if (!response.isSuccessful) {
-                    throw IOException("POST /runs/$runId/edits/accept → HTTP ${response.code}")
+                    throw httpFailure("POST /runs/$runId/edits/accept", response.code)
                 }
                 val json = JSONObject(response.body?.string() ?: "{}")
                 ApplyEditsResult(
@@ -551,7 +744,7 @@ class OkHttpCoordinatorApi(
         onIo {
             client.newCall(httpRequest).execute().use { response ->
                 if (!response.isSuccessful) {
-                    throw IOException("POST /runs/$runId/edits/reject → HTTP ${response.code}")
+                    throw httpFailure("POST /runs/$runId/edits/reject", response.code)
                 }
             }
         }
@@ -622,6 +815,9 @@ class OkHttpCoordinatorApi(
     // whatever socket is currently open for that instance.
     private val chatSockets = mutableMapOf<String, WebSocket>()
 
+    /** Test hook: how many chat sockets this client currently holds open. */
+    internal fun openChatSocketCount(): Int = synchronized(chatSockets) { chatSockets.size }
+
     override fun observeRemoteChat(instanceId: InstanceId): Flow<RemoteChatMessage> = callbackFlow {
         val request = authedRequest(instanceId, "/chat/stream")?.build()
         if (request == null) {
@@ -652,7 +848,15 @@ class OkHttpCoordinatorApi(
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                connectionStateFlow(instanceId).value = CoordinatorConnectionState.DISCONNECTED
+                // The upgrade can be rejected with 401/403 when the token is
+                // gone; that is not a drop to retry, it is a re-pair.
+                val code = response?.code
+                connectionStateFlow(instanceId).value =
+                    if (code == HTTP_UNAUTHORIZED || code == HTTP_FORBIDDEN) {
+                        CoordinatorConnectionState.AUTH_LOST
+                    } else {
+                        CoordinatorConnectionState.DISCONNECTED
+                    }
                 close()
             }
 
@@ -704,7 +908,7 @@ class OkHttpCoordinatorApi(
         onIo {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    throw IOException("POST /node/register → HTTP ${response.code}")
+                    throw httpFailure("POST /node/register", response.code)
                 }
             }
         }
@@ -729,7 +933,7 @@ class OkHttpCoordinatorApi(
         onIo {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    throw IOException("POST /node/heartbeat → HTTP ${response.code}")
+                    throw httpFailure("POST /node/heartbeat", response.code)
                 }
             }
         }

@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Per-token typewriter haptic while streaming a response. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Tap-time microphone dictation into the chat draft (P2-1); never auto-sends. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <!-- chidori desktop companion (net/coordinator, CHIDORI_PROTOCOL.md §2.1):
          mDNS/NSD discovery of a paired lclreason instance on the LAN, plus the
@@ -25,15 +27,27 @@
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <uses-feature android:name="android.software.freeform_window_management" android:required="false" />
 
-    <!-- Optional camera: vision models can attach a captured photo via the system
-         camera app (ACTION_IMAGE_CAPTURE). No CAMERA permission is declared on
-         purpose — capture is delegated to the camera app, so none is needed.
+    <!-- S6b: one-time desktop pairing QR scan only; CAMERA is requested at tap time. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <!-- Optional camera: vision capture is delegated to the system camera app;
+         the CAMERA permission above backs the tap-time pairing QR scanner.
          required="false" keeps the app available to camera-less devices. -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+
+    <!-- Android 11+ package visibility for SpeechRecognizer services. -->
+    <queries>
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
+    </queries>
 
     <application
         android:name=".App"
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:allowNativeHeapPointerTagging="false"
         android:extractNativeLibs="true"
         android:icon="@mipmap/ic_launcher"
@@ -42,7 +56,8 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:resizeableActivity="true"
         android:supportsRtl="true"
-        android:theme="@style/Theme.App.NoActionBar">
+        android:theme="@style/Theme.App.NoActionBar"
+android:enableOnBackInvokedCallback="true">
 
         <activity
             android:name="com.xdutsuay.chidori.MainActivity"
@@ -67,6 +82,13 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="chidori-nagasa" android:host="library" />
+            </intent-filter>
+            <!-- S6a: one-time desktop pairing link (PAIRING-LINK-QR-SPEC.md §4.2). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="chidori" android:host="pair" />
             </intent-filter>
         </activity>
 
@@ -127,6 +149,32 @@
         <receiver
             android:name="com.xdutsuay.chidori.computer.api.ApiApprovalReceiver"
             android:exported="false" />
+
+        <!-- F2: "Copy run ID" quick action on needs-you and run-result notifications.
+             Only reached via the app's own immutable PendingIntent; exported=false
+             and no permission needed. -->
+        <receiver
+            android:name="com.xdutsuay.chidori.coordinator.notifications.NeedsYouNotificationActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.xdutsuay.chidori.nagasa.action.COPY_NEEDS_YOU_RUN_ID" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Phone home-screen widget: needs-you count + quick open to the
+             Needs-you inbox (COMPANION-FEATURE-GAPS.md §4 P2-2). Exported so the
+             home-screen appwidget host can send APPWIDGET_UPDATE. -->
+        <receiver
+            android:name="com.xdutsuay.chidori.coordinator.notifications.CompanionWidgetProvider"
+            android:exported="true"
+            android:label="@string/companion_widget_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/companion_widget_info" />
+        </receiver>
 
         <!-- Image sharing for vision input: exposes copied chat images to the
              system photo picker / share targets via a content:// URI. -->

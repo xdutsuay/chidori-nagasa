@@ -5,6 +5,7 @@ import com.xdutsuay.chidori.coordinator.model.AgentRunState
 import com.xdutsuay.chidori.coordinator.model.AgentRunSummary
 import com.xdutsuay.chidori.coordinator.model.CoordinatorStatus
 import com.xdutsuay.chidori.coordinator.model.CoordinatorStatusInfo
+import com.xdutsuay.chidori.coordinator.transport.CoordinatorHttpException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -69,5 +70,69 @@ class ChidoriMonitorPollTest {
             Result.failure(IOException("reset")),
         )
         assertEquals("IOException: timeout · IOException: reset", msg)
+    }
+
+    @Test
+    fun `http failures are described without the exception class name`() {
+        assertEquals(
+            "Pairing expired or revoked (HTTP 401)",
+            describePollThrowable(CoordinatorHttpException(401, "GET /version → HTTP 401")),
+        )
+        assertEquals(
+            "GET /runs → HTTP 503",
+            describePollThrowable(CoordinatorHttpException(503, "GET /runs → HTTP 503")),
+        )
+        // Non-HTTP throwables keep the type name: it is the only context they have.
+        assertEquals("IOException: timeout", describePollThrowable(IOException("timeout")))
+    }
+
+    @Test
+    fun `a clean poll is success and a plain IO failure is retryable`() {
+        val status = CoordinatorStatusInfo(CoordinatorStatus.IDLE, null)
+
+        assertEquals(
+            MonitorPollOutcome.SUCCESS,
+            monitorPollOutcome(Result.success(status), Result.success(emptyList())),
+        )
+        assertEquals(
+            MonitorPollOutcome.RETRYABLE_FAILURE,
+            monitorPollOutcome(
+                Result.failure(IOException("timeout")),
+                Result.failure(IOException("reset")),
+            ),
+        )
+        // Partial success with a network failure still backs off.
+        assertEquals(
+            MonitorPollOutcome.RETRYABLE_FAILURE,
+            monitorPollOutcome(Result.success(status), Result.failure(IOException("runs down"))),
+        )
+    }
+
+    @Test
+    fun `401 or 403 on either endpoint is auth lost, even next to a success`() {
+        val status = CoordinatorStatusInfo(CoordinatorStatus.IDLE, null)
+
+        assertEquals(
+            MonitorPollOutcome.AUTH_LOST,
+            monitorPollOutcome(
+                Result.failure(CoordinatorHttpException(401, "GET /coordinator/status → HTTP 401")),
+                Result.failure(CoordinatorHttpException(401, "GET /runs → HTTP 401")),
+            ),
+        )
+        assertEquals(
+            MonitorPollOutcome.AUTH_LOST,
+            monitorPollOutcome(
+                Result.success(status),
+                Result.failure(CoordinatorHttpException(403, "GET /runs → HTTP 403")),
+            ),
+        )
+        // A 5xx is not an auth problem.
+        assertEquals(
+            MonitorPollOutcome.RETRYABLE_FAILURE,
+            monitorPollOutcome(
+                Result.failure(CoordinatorHttpException(503, "GET /coordinator/status → HTTP 503")),
+                Result.failure(IOException("reset")),
+            ),
+        )
     }
 }

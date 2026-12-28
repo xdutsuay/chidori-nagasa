@@ -3,6 +3,7 @@ package com.xdutsuay.chidori.conversation
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -562,13 +563,13 @@ private fun HubDestinationRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (badge != null) {
+            AnimatedVisibility(visible = badge != null) {
                 Surface(
                     color = MaterialTheme.colorScheme.error,
                     shape = CircleShape,
                 ) {
                     Text(
-                        text = badge,
+                        text = badge ?: "",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onError,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Voice dictation into the chat draft (COMPANION-FEATURE-GAPS.md §4 P2-1).
+     Kept in its own values file so parallel strings.xml edits never collide. -->
+<resources>
+    <string name="voice_dictation_start_description">Dictate into chat draft</string>
+    <string name="voice_dictation_stop_description">Stop voice dictation</string>
+    <string name="voice_dictation_listening">Listening…</string>
+
+    <string name="voice_dictation_permission_rationale_title">Microphone for voice dictation</string>
+    <string name="voice_dictation_permission_rationale_body">Chidori uses the microphone only while you dictate. Recognized text is added to your chat draft for review; nothing is recorded or sent automatically.</string>
+    <string name="voice_dictation_permission_continue">Allow microphone</string>
+    <string name="voice_dictation_permission_not_now">Not now</string>
+
+    <string name="voice_dictation_error_permission_denied">Microphone permission denied. Tap the mic to try again.</string>
+    <string name="voice_dictation_error_permission_permanently_denied">Microphone access is blocked. Enable it in Settings to dictate.</string>
+    <string name="voice_dictation_open_settings">Settings</string>
+    <string name="voice_dictation_error_unavailable">Voice dictation is not available on this device.</string>
+    <string name="voice_dictation_error_no_speech">No speech was heard. Tap the mic and try again.</string>
+    <string name="voice_dictation_error_network">Voice recognition needs a network connection.</string>
+    <string name="voice_dictation_error_api">Voice recognition failed. You can type your message instead.</string>
+</resources>
