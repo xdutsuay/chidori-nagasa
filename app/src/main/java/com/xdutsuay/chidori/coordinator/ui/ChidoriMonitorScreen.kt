@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+// animateItem is an extension on Modifier within LazyItemScope; no import needed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -53,6 +54,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -65,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.xdutsuay.chidori.R
+import com.xdutsuay.chidori.theme.rememberMotionEnabled
 import com.xdutsuay.chidori.coordinator.model.AgentMode
 import com.xdutsuay.chidori.coordinator.model.AgentRunDetail
 import com.xdutsuay.chidori.coordinator.model.AgentRunState
@@ -72,6 +75,8 @@ import com.xdutsuay.chidori.coordinator.model.AgentRunSummary
 import com.xdutsuay.chidori.coordinator.model.CoordinatorStatus
 import com.xdutsuay.chidori.coordinator.model.PairedInstance
 import com.xdutsuay.chidori.coordinator.model.RunPR
+import com.xdutsuay.chidori.conversation.GenerationHaptics
+import com.xdutsuay.chidori.storage.StoragePreferences
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.delay
@@ -145,6 +150,7 @@ fun ChidoriMonitorContent(
     modifier: Modifier = Modifier,
 ) {
     val clipboard = LocalClipboardManager.current
+    val motionEnabled = rememberMotionEnabled()
     var copiedLabelRes by remember { mutableStateOf<Int?>(null) }
     fun copyPayload(payload: RunCopyPayload) {
         clipboard.setText(AnnotatedString(payload.value))
@@ -292,6 +298,7 @@ fun ChidoriMonitorContent(
                         currentStep = runningSteps[run.runId] ?: run.currentStep,
                         onClick = { onRunClick(run) },
                         onCopyPayload = ::copyPayload,
+                        modifier = Modifier,
                     )
                     Spacer(Modifier.height(8.dp))
                 }
@@ -627,6 +634,7 @@ private fun RunRow(
     currentStep: String?,
     onClick: () -> Unit,
     onCopyPayload: (RunCopyPayload) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val timeFormat = remember { DateFormat.getTimeInstance(DateFormat.SHORT) }
     val isRunning = run.state == AgentRunState.RUNNING
@@ -644,7 +652,7 @@ private fun RunRow(
     Card(
         onClick = onClick,
         colors = cardColors,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .then(
                 if (borderColor != null) {
@@ -852,6 +860,7 @@ private fun RunDetailDialog(
     onCopyPayload: (RunCopyPayload) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
     val isRunning = detail.summary.state == AgentRunState.RUNNING
     val needsYou = detail.summary.state == AgentRunState.NEEDS_YOU
     val contextLines = remember(detail) { gateContextLines(detail) }
@@ -897,14 +906,24 @@ private fun RunDetailDialog(
                     )
                     Row(modifier = Modifier.padding(top = 4.dp)) {
                         TextButton(
-                            onClick = { onGateAction(GateAction.APPROVE_GATE) },
+                            onClick = {
+                                if (StoragePreferences(context).hapticOnGeneration &&
+                                    GenerationHaptics.isSystemHapticsEnabled(context)
+                                ) GenerationHaptics.tick(context)
+                                onGateAction(GateAction.APPROVE_GATE)
+                            },
                             enabled = !controlInProgress,
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text(stringResource(R.string.chidori_run_approve))
                         }
                         TextButton(
-                            onClick = { onGateAction(GateAction.REJECT_GATE) },
+                            onClick = {
+                                if (StoragePreferences(context).hapticOnGeneration &&
+                                    GenerationHaptics.isSystemHapticsEnabled(context)
+                                ) GenerationHaptics.tick(context)
+                                onGateAction(GateAction.REJECT_GATE)
+                            },
                             enabled = !controlInProgress,
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
@@ -924,14 +943,24 @@ private fun RunDetailDialog(
                     )
                     Row(modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)) {
                         TextButton(
-                            onClick = { onGateAction(GateAction.ACCEPT_EDITS) },
+                            onClick = {
+                                if (StoragePreferences(context).hapticOnGeneration &&
+                                    GenerationHaptics.isSystemHapticsEnabled(context)
+                                ) GenerationHaptics.tick(context)
+                                onGateAction(GateAction.ACCEPT_EDITS)
+                            },
                             enabled = !controlInProgress,
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text(stringResource(R.string.chidori_run_accept_edits))
                         }
                         TextButton(
-                            onClick = { onGateAction(GateAction.REJECT_EDITS) },
+                            onClick = {
+                                if (StoragePreferences(context).hapticOnGeneration &&
+                                    GenerationHaptics.isSystemHapticsEnabled(context)
+                                ) GenerationHaptics.tick(context)
+                                onGateAction(GateAction.REJECT_EDITS)
+                            },
                             enabled = !controlInProgress,
                             modifier = Modifier.heightIn(min = 48.dp),
                         ) {

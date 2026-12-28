@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+// animateItem is an extension on Modifier within LazyItemScope; no import needed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -41,6 +42,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.xdutsuay.chidori.R
+import com.xdutsuay.chidori.theme.rememberMotionEnabled
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -53,6 +55,7 @@ fun NeedsYouInboxScreen(
     modifier: Modifier = Modifier,
     staleInstanceIds: Set<String> = emptySet(),
 ) {
+    val motionEnabled = rememberMotionEnabled()
     Scaffold(
         modifier = modifier,
         topBar = {
@@ -130,10 +133,17 @@ fun NeedsYouInboxScreen(
                 ) {
                     groups.forEach { group ->
                         item(key = "desktop:${group.instanceId}") {
-                            NeedsYouInboxDesktopHeader(group)
+                            NeedsYouInboxDesktopHeader(
+                                group,
+                                modifier = Modifier,
+                            )
                         }
                         items(group.items, key = { "${it.instanceId}:${it.run.runId}" }) { item ->
-                            NeedsYouInboxRow(item = item, onClick = { onItemClick(item) })
+                            NeedsYouInboxRow(
+                                item = item,
+                                onClick = { onItemClick(item) },
+                                modifier = Modifier,
+                            )
                         }
                     }
                 }
@@ -143,10 +153,10 @@ fun NeedsYouInboxScreen(
 }
 
 @Composable
-private fun NeedsYouInboxDesktopHeader(group: NeedsYouInboxGroup) {
+private fun NeedsYouInboxDesktopHeader(group: NeedsYouInboxGroup, modifier: Modifier = Modifier) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp, vertical = 2.dp),
     ) {
@@ -177,13 +187,14 @@ private fun NeedsYouInboxDesktopHeader(group: NeedsYouInboxGroup) {
 private fun NeedsYouInboxRow(
     item: NeedsYouInboxItem,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val reason = item.run.reason?.takeIf { it.isNotBlank() }
         ?: stringResource(R.string.needs_you_notification_default_text)
     Surface(
         tonalElevation = 1.dp,
         shape = MaterialTheme.shapes.medium,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
     ) {

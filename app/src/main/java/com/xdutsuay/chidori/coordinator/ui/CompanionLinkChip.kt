@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.animation.Crossfade
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -203,13 +204,24 @@ internal fun LinkChip(
     ) {
         LinkDot(color = color, state = state)
         Spacer(Modifier.width(8.dp))
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelMedium,
-            color = color,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        val chipMotionEnabled = rememberComputerAnimationsEnabled()
+        Crossfade(
+            targetState = text,
+            animationSpec = if (chipMotionEnabled) {
+                tween(220)
+            } else {
+                androidx.compose.animation.core.snap()
+            },
+            label = "linkChipText",
+        ) { t ->
+            Text(
+                text = t,
+                style = MaterialTheme.typography.labelMedium,
+                color = color,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

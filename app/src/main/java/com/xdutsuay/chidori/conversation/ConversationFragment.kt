@@ -14,6 +14,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
 import java.io.File
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -776,6 +777,7 @@ class ConversationFragment : Fragment() {
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .onSizeChanged { bottomBarHeightPx = it.height }
+                                .animateContentSize()
                         ) {
                             CosConfirmCard()
                             // On pick: the picker row handles its own flight

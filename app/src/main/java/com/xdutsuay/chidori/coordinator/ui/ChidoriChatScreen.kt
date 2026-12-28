@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+// animateItem is an extension on Modifier within LazyItemScope; no import needed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -66,6 +67,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.xdutsuay.chidori.R
+import com.xdutsuay.chidori.theme.rememberMotionEnabled
 import com.xdutsuay.chidori.conversation.Message as ConversationMessage
 import com.xdutsuay.chidori.coordinator.model.CoordinatorConnectionState
 import com.xdutsuay.chidori.coordinator.model.RemoteChatMessage
@@ -132,6 +134,7 @@ fun ChidoriChatContent(
     cachedMessageIds: Set<String> = emptySet(),
 ) {
     val clipboard = LocalClipboardManager.current
+    val motionEnabled = rememberMotionEnabled()
     var copiedMessageId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(copiedMessageId) {
         if (copiedMessageId != null) {
@@ -326,7 +329,9 @@ fun ChidoriChatContent(
                 ) {
                     items(messages, key = { it.id }) { remote ->
                         val msg = remember(remote) { remote.toConversationMessage() }
-                        Column(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
                             com.xdutsuay.chidori.conversation.Message(
                                 msg = msg,
                                 isUserMe = remote.fromUser,

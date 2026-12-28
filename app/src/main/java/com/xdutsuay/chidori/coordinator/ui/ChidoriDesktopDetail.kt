@@ -1,5 +1,6 @@
 package com.xdutsuay.chidori.coordinator.ui
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.Column
@@ -29,6 +30,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -38,6 +40,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.xdutsuay.chidori.R
 import com.xdutsuay.chidori.coordinator.model.PairedInstance
+import com.xdutsuay.chidori.conversation.GenerationHaptics
+import com.xdutsuay.chidori.storage.StoragePreferences
 import com.xdutsuay.chidori.coordinator.model.PairingState
 import com.xdutsuay.chidori.coordinator.model.ProtocolVersion
 
@@ -68,6 +72,7 @@ internal fun ChidoriDesktopDetailContent(
     onCancelPairing: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val effectivePairing = isPairing || instance.pairingState == PairingState.PAIRING_IN_PROGRESS
     val row = desktopRowState(instance, link, effectivePairing)
     val color = companionStateColor(row.state)
@@ -90,7 +95,7 @@ internal fun ChidoriDesktopDetailContent(
             .padding(16.dp),
     ) {
         Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(16.dp)) {
+            Column(modifier = Modifier.padding(16.dp).animateContentSize()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -331,7 +336,12 @@ internal fun ChidoriDesktopDetailContent(
                 Text(stringResource(R.string.chidori_repair))
             }
             TextButton(
-                onClick = onUnpair,
+                onClick = {
+                    if (StoragePreferences(context).hapticOnGeneration &&
+                        GenerationHaptics.isSystemHapticsEnabled(context)
+                    ) GenerationHaptics.tick(context)
+                    onUnpair()
+                },
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
                 modifier = Modifier
                     .weight(1f)

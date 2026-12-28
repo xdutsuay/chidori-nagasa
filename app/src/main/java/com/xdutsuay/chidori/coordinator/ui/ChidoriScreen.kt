@@ -43,6 +43,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -71,6 +73,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xdutsuay.chidori.R
+import com.xdutsuay.chidori.theme.rememberMotionEnabled
 import com.xdutsuay.chidori.coordinator.discovery.DiscoveryState
 import com.xdutsuay.chidori.coordinator.model.AgentRunDetail
 import com.xdutsuay.chidori.coordinator.model.AgentRunSummary
@@ -1194,14 +1197,25 @@ private fun CompanionAggregateHeader(
                     modifier = Modifier.weight(1f),
                 )
             }
-            Text(
-                text = countsLine,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 22.dp),
-            )
+            val motionEnabled = rememberMotionEnabled()
+            Crossfade(
+                targetState = countsLine,
+                animationSpec = if (motionEnabled) {
+                    androidx.compose.animation.core.tween(220)
+                } else {
+                    androidx.compose.animation.core.snap()
+                },
+                label = "aggregateCounts",
+            ) { line ->
+                Text(
+                    text = line,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 22.dp),
+                )
+            }
         }
     }
 }
@@ -1464,6 +1478,7 @@ private fun PairingSheetDialog(
 ) {
     val stage = sheet.stage
     val target = sheet.target
+    val motionEnabled = rememberMotionEnabled()
     var code by remember(target.instanceId, target.host, target.port) { mutableStateOf("") }
     val focusRequester = remember { FocusRequester() }
     val stageLabel = stringResource(stage.labelRes)
@@ -1550,7 +1565,26 @@ private fun PairingSheetDialog(
                     Text(stageLabel, style = MaterialTheme.typography.labelLarge)
                 }
                 Spacer(Modifier.height(12.dp))
-                when (stage) {
+                androidx.compose.animation.AnimatedContent(
+                    targetState = stage,
+                    transitionSpec = {
+                        if (motionEnabled) {
+                            androidx.compose.animation.fadeIn(
+                                androidx.compose.animation.core.tween(220),
+                            ) togetherWith androidx.compose.animation.fadeOut(
+                                androidx.compose.animation.core.tween(220),
+                            )
+                        } else {
+                            androidx.compose.animation.fadeIn(
+                                androidx.compose.animation.core.snap(),
+                            ) togetherWith androidx.compose.animation.fadeOut(
+                                androidx.compose.animation.core.snap(),
+                            )
+                        }
+                    },
+                    label = "pairing stage",
+                ) { st ->
+                    when (st) {
                     PairingStage.CONTACTING -> Text(
                         stringResource(R.string.chidori_pairing_stage_contacting_body, target.displayName),
                     )
@@ -1645,6 +1679,7 @@ private fun PairingSheetDialog(
                             liveRegion = LiveRegionMode.Assertive
                         },
                     )
+                }
                 }
             }
         },
