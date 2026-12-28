@@ -56,3 +56,5 @@ app/src/test/snapshots/
 # graphify AST cache (regenerable)
 /graphify-out/
 .lclreason/
+
+demo/
